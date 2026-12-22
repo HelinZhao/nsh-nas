@@ -1,0 +1,144 @@
+//! 应用配置：持久化到用户目录下的 JSON 文件。
+//! 不使用任何 "C 盘空间规避" 的路径重定向（按需求忽略该项）。
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// FTP 服务端口（非特权端口，全平台无需管理员权限）。
+pub const DEFAULT_FTP_PORT: u16 = 2121;
+/// mDNS 服务类型。
+pub const SERVICE_TYPE: &str = "_nasapp._tcp.local.";
+/// 默认实例名。
+pub const DEFAULT_INSTANCE: &str = "NSH-NAS";
+
+/// 外观模式：跟随系统 / 浅色 / 深色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AppearanceMode {
+    /// 跟随系统（默认）。
+    #[default]
+    System,
+    /// 始终浅色。
+    Light,
+    /// 始终深色。
+    Dark,
+}
+
+impl AppearanceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            AppearanceMode::System => "跟随系统",
+            AppearanceMode::Light => "浅色",
+            AppearanceMode::Dark => "深色",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    /// 实例名（mDNS 广播名）。
+    pub instance_name: String,
+    /// FTP 监听端口。
+    pub ftp_port: u16,
+    /// 共享目录（旧版单目录，保留兼容）。
+    pub share_dir: String,
+    /// 共享目录列表（可多个）。
+    #[serde(default)]
+    pub share_dirs: Vec<String>,
+    /// 是否启用 FTP。
+    pub ftp_enabled: bool,
+    /// 是否启用 mDNS 广播。
+    pub mdns_enabled: bool,
+    /// 用户名（可选，空表示匿名）。
+    pub username: String,
+    /// 密码（可选）。
+    pub password: String,
+    /// 外观模式（跟随系统 / 浅色 / 深色）。
+    #[serde(default)]
+    pub appearance: AppearanceMode,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let share = default_share_dir();
+        Self {
+            instance_name: DEFAULT_INSTANCE.to_owned(),
+            ftp_port: DEFAULT_FTP_PORT,
+            share_dir: share.to_string_lossy().into_owned(),
+            share_dirs: vec![share.to_string_lossy().into_owned()],
+            ftp_enabled: false,
+            mdns_enabled: true,
+            username: String::new(),
+            password: String::new(),
+            appearance: AppearanceMode::System,
+        }
+    }
+}
+
+/// 默认共享目录：用户主目录下的 `NSH-NAS-Share`。
+pub fn default_share_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join("NSH-NAS-Share")
+}
+
+/// 配置文件路径：`%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`。
+pub fn config_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("AppData\\Roaming")
+        });
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".config");
+
+    base.join("NSH-NAS").join("config.json")
+}
+
+impl Config {
+    /// 从磁盘加载；不存在或损坏时返回默认值。
+    pub fn load() -> Self {
+        let path = config_path();
+        let mut cfg = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                log::warn!("配置文件解析失败，使用默认值: {e}");
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        };
+        // 兼容旧配置：没有 share_dirs 时用 share_dir 迁移。
+        if cfg.share_dirs.is_empty() && !cfg.share_dir.is_empty() {
+            cfg.share_dirs = vec![cfg.share_dir.clone()];
+        }
+        cfg
+    }
+
+    /// 有效的分享目录列表（去重、过滤空串）。
+    pub fn effective_dirs(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.share_dirs
+            .iter()
+            .filter(|d| !d.is_empty() && seen.insert(d.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// 保存到磁盘。
+    pub fn save(&self) -> Result<(), String> {
+        let path = config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())
+    }
+}

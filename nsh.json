@@ -1,0 +1,17 @@
+{
+  "name": "NSH NAS",
+  "id": "com.nshnas.app",
+  "version": "1.0.0",
+  "build": 1,
+  "appearance": "system",
+  "theme": "theme.json",
+  "dependencies": {
+    "shadcn-nsh": {
+      "github": "aningdev/shadcn-nsh",
+      "version": "^0.26.1"
+    },
+    "nas-native": {
+      "path": "ext/nas-native"
+    }
+  }
+}

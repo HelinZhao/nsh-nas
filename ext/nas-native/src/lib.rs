@@ -1,0 +1,253 @@
+//! NAS 应用的原生模块：供 TSX 调用的 FTP / mDNS 服务 API。
+//! 服务运行在后台线程；TSX 通过定时器调用 `poll_events` 拉取事件。
+
+mod config;
+mod discovery;
+mod ftp;
+mod netif;
+mod service;
+
+use nsh_core::prelude::*;
+use service::ServiceManager;
+use std::sync::OnceLock;
+
+static MANAGER: OnceLock<ServiceManager> = OnceLock::new();
+
+fn manager() -> &'static ServiceManager {
+    MANAGER.get_or_init(|| {
+        ServiceManager::new().unwrap_or_else(|e| {
+            log::error!("初始化服务管理器失败: {e}");
+            unreachable!()
+        })
+    })
+}
+
+/// 判断发现的设备地址里是否包含本机 IP（即本机自己广播的）。
+fn is_self_device(addresses: &[String]) -> bool {
+    let local: Vec<String> = netif::list_interfaces()
+        .into_iter()
+        .map(|i| i.ip)
+        .collect();
+    addresses.iter().any(|a| {
+        let bare = a.split('%').next().unwrap_or(a);
+        local.iter().any(|ip| ip == bare)
+    })
+}
+
+/// 暴露给 TSX 的模块，从 `nas-native` 导入。
+#[native_module("nas-native")]
+fn native(registry: &mut Registry) {
+    registry.module::<Nas>();
+}
+
+/// 配置项（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ConfigJs {
+    pub instance_name: String,
+    pub ftp_port: u16,
+    pub share_dir: String,
+    pub share_dirs: Vec<String>,
+    pub ftp_enabled: bool,
+    pub mdns_enabled: bool,
+    pub username: String,
+    pub password: String,
+}
+
+/// 后台事件（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct EventJs {
+    /// 事件类型：log / ftp / mdns / device / lost / error。
+    pub kind: String,
+    /// 事件文本或设备显示名。
+    pub text: String,
+    /// 附加字段（如 IP:端口）。
+    pub detail: String,
+    /// 布尔状态（ftp / mdns 用）。
+    pub on: bool,
+    /// 发现的设备是否为本机。
+    pub is_self: bool,
+}
+
+/// 网卡（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct IfaceJs {
+    pub name: String,
+    pub ip: String,
+}
+
+/// NAS 原生服务 API。
+#[module]
+pub struct Nas;
+
+#[module]
+impl Nas {
+    /// 启动时按配置恢复服务（FTP / mDNS）。返回空串或错误。
+    pub fn restore() -> Result<(), String> {
+        let mgr = manager();
+        mgr.apply_config(&mgr.config())
+    }
+
+    /// 当前配置。
+    pub fn config() -> ConfigJs {
+        let c = manager().config();
+        let share_dirs = c.effective_dirs();
+        ConfigJs {
+            instance_name: c.instance_name,
+            ftp_port: c.ftp_port,
+            share_dir: c.share_dir,
+            share_dirs,
+            ftp_enabled: c.ftp_enabled,
+            mdns_enabled: c.mdns_enabled,
+            username: c.username,
+            password: c.password,
+        }
+    }
+
+    /// 设置 FTP 启停。返回错误文本（成功返回空串）。
+    pub fn set_ftp(enabled: bool) -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        cfg.ftp_enabled = enabled;
+        mgr.set_config(cfg)?;
+        if enabled {
+            mgr.start_ftp()?;
+        } else {
+            mgr.stop_ftp();
+        }
+        Ok(())
+    }
+
+    /// 设置 mDNS 启停。返回错误文本（成功返回空串）。
+    pub fn set_mdns(enabled: bool) -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        cfg.mdns_enabled = enabled;
+        mgr.set_config(cfg)?;
+        if enabled {
+            mgr.start_mdns()?;
+        } else {
+            mgr.stop_mdns();
+        }
+        Ok(())
+    }
+
+    /// 拉取待处理事件（非阻塞）。TSX 定时器每 300ms 调用。
+    pub fn poll_events() -> Vec<EventJs> {
+        manager()
+            .poll_events()
+            .into_iter()
+            .map(|e| match e {
+                service::AppEvent::Log(text) => EventJs {
+                    kind: "log".into(),
+                    text: text.clone(),
+                    detail: String::new(),
+                    on: false,
+                    is_self: false,
+                },
+                service::AppEvent::FtpState(on) => EventJs {
+                    kind: "ftp".into(),
+                    text: String::new(),
+                    detail: String::new(),
+                    on,
+                    is_self: false,
+                },
+                service::AppEvent::MdnsState(on) => EventJs {
+                    kind: "mdns".into(),
+                    text: String::new(),
+                    detail: String::new(),
+                    on,
+                    is_self: false,
+                },
+                service::AppEvent::Device(d) => EventJs {
+                    kind: "device".into(),
+                    text: d.name,
+                    detail: d
+                        .addresses
+                        .first()
+                        .cloned()
+                        .map(|ip| format!("{}:{}", ip, d.port))
+                        .unwrap_or_default(),
+                    on: true,
+                    is_self: is_self_device(&d.addresses),
+                },
+                service::AppEvent::DeviceLost(name) => EventJs {
+                    kind: "lost".into(),
+                    text: name,
+                    detail: String::new(),
+                    on: false,
+                    is_self: false,
+                },
+                service::AppEvent::Error(text) => EventJs {
+                    kind: "error".into(),
+                    text: text.clone(),
+                    detail: String::new(),
+                    on: false,
+                    is_self: false,
+                },
+            })
+            .collect()
+    }
+
+    /// 本机主要 IP。
+    pub fn primary_ip() -> String {
+        manager().primary_ip()
+    }
+
+    /// 网卡列表。
+    pub fn interfaces() -> Vec<IfaceJs> {
+        manager()
+            .interfaces()
+            .into_iter()
+            .map(|i| IfaceJs { name: i.name, ip: i.ip })
+            .collect()
+    }
+
+    /// 打开系统文件夹选择对话框，返回用户选中的目录路径（取消返回空数组）。
+    pub async fn pick_folder() -> Vec<String> {
+        let answer = pick_paths(
+            nsh_core::file_dialog::OpenDialog::folders()
+                .multiple(true)
+                .title("选择要分享的文件夹"),
+        )
+        .await;
+        match answer {
+            Ok(Some(paths)) => paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 添加一个分享目录（自动去重、保存配置；若 FTP 正在运行需重启生效）。
+    pub fn add_share_dir(path: String) -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        let dirs = cfg.effective_dirs();
+        if dirs.iter().any(|d| d == &path) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&path).map_err(|e| format!("无法创建目录: {e}"))?;
+        let mut dirs = dirs;
+        dirs.push(path);
+        cfg.share_dirs = dirs;
+        mgr.set_config(cfg)
+    }
+
+    /// 删除一个分享目录。
+    pub fn remove_share_dir(path: String) -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        cfg.share_dirs.retain(|d| d != &path);
+        mgr.set_config(cfg)
+    }
+
+    /// 设置 FTP 访问密码（用户名 + 密码；都为空表示匿名）。
+    pub fn set_password(username: String, password: String) -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        cfg.username = username;
+        cfg.password = password;
+        mgr.set_config(cfg)
+    }
+}
