@@ -82,12 +82,23 @@ impl Discovery {
         if self.browsing {
             return Ok(());
         }
+        self.start_browser()
+    }
+
+    /// 重新发起一次浏览查询；旧订阅被同名浏览替换，设备重新解析后会继续上报事件。
+    pub fn refresh(&mut self) -> Result<(), String> {
+        if !self.browsing {
+            return self.browse();
+        }
+        self.start_browser()
+    }
+
+    fn start_browser(&mut self) -> Result<(), String> {
         let receiver = self
             .daemon
             .browse(SERVICE_TYPE)
             .map_err(|e| format!("浏览服务失败: {e}"))?;
         self.browsing = true;
-
         let tx = self.tx.clone();
         std::thread::Builder::new()
             .name("nsh-mdns-browser".to_owned())

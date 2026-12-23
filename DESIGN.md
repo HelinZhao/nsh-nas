@@ -1,0 +1,26 @@
+# NSH NAS visual and motion notes
+
+The UI follows the blue/slate console language of the neighbouring `ssh-http-proxy-nsh` project: a fixed 218 pt sidebar with glyph tiles, a page title/subtitle header with a right-aligned status pill, white / navy rounded cards and compact self-styled controls over `nsh/base`. Colors come only from semantic tokens in `theme.json`; both light and dark appearances are checked.
+
+## App icon
+
+`icon.png` is an original 1024×1024 rounded blue gradient tile with two white drive bays and mint status indicators. The same asset is used as the packaged application icon and the tray/window logo; the tray icon is kept simple enough to read at 16–24 px.
+
+## UI layer
+
+`src/ui.tsx` owns the app's presentational primitives: `Card`, `SectionTitle`, `ActionButton`, `TextInput`, `ToggleRow`, `StatusPill`, `Tag`, `Empty`, `Divider`, `KeyValue` and `Field`. `ActionButton` uses a pressable View with a role and accessible name; inputs and switches keep the behavior of `nsh/base`.
+
+## Motion inventory
+
+| Change | Tool | Notes |
+| --- | --- | --- |
+| Sidebar / mobile destinations | Selected tile and text color change | Instant selection with clear filled icon tile; no ambient motion. |
+| Action button press | `activeStyle` opacity | Immediate press feedback; disabled buttons do not act. |
+| Input focus | `nsh/base` input focus state | Standard focus behavior from the native control. |
+| Background mode and startup switches | Track/thumb transitions | Existing `Switch` transition; checked state indicates the confirmed value. |
+| Theme option selection | Border, fill and foreground change | Three icon options drawn on `Canvas`; the selected option uses the primary fill. |
+| LAN refresh | Text and log update | `上次刷新 HH:mm:ss` and a log row update immediately; results arrive through the existing device list. |
+| Share directory “打开” | System file manager | Calls the native `Nas.openFolder` command; Explorer opens at the chosen folder. Failure is written to the log. |
+| Log console | Inner `Scroll` and text selection | The log card fills the remaining page height; text selection uses the primary color and stops auto-scroll while selected. |
+
+No animation is required to understand state, and no continuous motion is used.

@@ -1,42 +1,86 @@
 import {
+  Clipboard,
+  computed,
+  effect,
+  Image,
   mount,
+  Scroll,
   signal,
-  setColorScheme,
-  Storage,
   Text,
   View,
-  Scroll,
+  windowSize,
+  type ScrollRef,
+  type ViewRef,
 } from "nsh";
-import { addTranslations } from "nsh/i18n";
+import { Application, Tray, Window, type WindowRef } from "nsh/desktop";
 import { AlertDialog } from "nsh/base";
-import { Application } from "nsh/desktop";
-import { Button } from "shadcn-nsh/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "shadcn-nsh/card";
-import { Badge } from "shadcn-nsh/badge";
-import { Switch } from "shadcn-nsh/switch";
-import { Input } from "shadcn-nsh/input";
-import { PasswordInput } from "shadcn-nsh/password-input";
-import { Separator } from "shadcn-nsh/separator";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "shadcn-nsh/tabs";
-import { colors } from "shadcn-nsh/theme";
+import logo from "./icon.png";
 import { Nas, type ConfigJs, type EventJs, type IfaceJs, type SmbStatusJs, type ZtStatusJs } from "nas-native";
+import { ThemeSwitcher } from "./src/components/ThemeSwitcher";
+import { restoreTheme } from "./src/theme";
+import {
+  ActionButton,
+  Card,
+  Divider,
+  Empty,
+  Field,
+  KeyValue,
+  SectionTitle,
+  StatusPill,
+  Tag,
+  TextInput,
+  ToggleRow,
+  type StatusTone,
+} from "./src/ui";
 
-type Appearance = "system" | "light" | "dark";
+const DISCOVERY_REFRESH_MS = 10_000;
 
-const APPEARANCE_KEY = "appearance";
+type TabKey = "overview" | "shares" | "network" | "security" | "logs" | "settings";
 
-// lucide 图标节点（[tag, attrs][]，与 shadcn-nsh 内置图标同一套 SVG 家族）。
-const ICON_HOME = [["path", { d: "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" }], ["path", { d: "M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }]] as const;
-const ICON_FOLDER = [["path", { d: "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" }]] as const;
-const ICON_NETWORK = [["rect", { x: "16", y: "16", width: "6", height: "6", rx: "1" }], ["rect", { x: "2", y: "16", width: "6", height: "6", rx: "1" }], ["rect", { x: "9", y: "2", width: "6", height: "6", rx: "1" }], ["path", { d: "M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" }], ["path", { d: "M12 12V8" }]] as const;
-const ICON_SHIELD = [["path", { d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" }]] as const;
-const ICON_LOGS = [["path", { d: "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" }], ["path", { d: "M10 7h4" }], ["path", { d: "M10 11h4" }], ["path", { d: "M10 15h4" }]] as const;
-
-// 补齐 shadcn-nsh PasswordInput 用的显隐文案（中英文）。
-addTranslations({
-  "zh-CN": { "ui.passwordInput.show": "显示密码", "ui.passwordInput.hide": "隐藏密码" },
-  "en-US": { "ui.passwordInput.show": "Show password", "ui.passwordInput.hide": "Hide password" },
-});
+const tabs: { key: TabKey; label: string; glyph: string; title: string; subtitle: string }[] = [
+  {
+    key: "overview",
+    label: "概览",
+    glyph: "▦",
+    title: "服务总览",
+    subtitle: "NSH NAS 局域网与虚拟网文件共享状态与控制",
+  },
+  {
+    key: "shares",
+    label: "分享目录",
+    glyph: "▤",
+    title: "分享目录",
+    subtitle: "管理 FTP 与 SMB 共用的文件夹和实例参数",
+  },
+  {
+    key: "network",
+    label: "网络",
+    glyph: "⇄",
+    title: "网络与发现",
+    subtitle: "ZeroTier 虚拟网、局域网设备发现与网络接口",
+  },
+  {
+    key: "security",
+    label: "安全",
+    glyph: "◇",
+    title: "访问安全",
+    subtitle: "FTP 访问凭据与 Windows SMB 权限说明",
+  },
+  {
+    key: "logs",
+    label: "日志",
+    glyph: "≡",
+    title: "运行日志",
+    subtitle: "服务状态与错误实时记录",
+  },
+  {
+    key: "settings",
+    label: "设置",
+    glyph: "⚙",
+    title: "设置",
+    subtitle: "外观、后台任务模式与 Windows 登录启动",
+  },
+];
 
 interface Device {
   name: string;
@@ -44,11 +88,28 @@ interface Device {
   isSelf: boolean;
 }
 
+function formatClock(timestamp: number): string {
+  const date = new Date(timestamp);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function Metric(props: { label: string; value: string; mono?: boolean }) {
+  return (
+    <View class="flex-1 gap-1 rounded-xl border border-border bg-secondary/40 px-3 py-2.5" style={{ minWidth: 112 }}>
+      <Text class="text-[11px] text-muted-foreground">{props.label}</Text>
+      <Text class={"text-base font-semibold text-card-foreground " + (props.mono ? "font-mono" : "")}>
+        {props.value}
+      </Text>
+    </View>
+  );
+}
+
 function App() {
   const cfg = signal<ConfigJs>(Nas.config());
   const ftpOn = signal(cfg().ftpEnabled);
   const mdnsOn = signal(cfg().mdnsEnabled);
-  const appearance = signal<Appearance>("system");
+  const tab = signal<TabKey>("overview");
   const primaryIp = signal(Nas.primaryIp());
   const interfaces = signal<IfaceJs[]>(Nas.interfaces());
   const devices = signal<Device[]>([]);
@@ -61,13 +122,35 @@ function App() {
   const ztStatus = signal<ZtStatusJs>(Nas.ztStatus());
   const smbStatus = signal<SmbStatusJs>(Nas.smbStatus());
   const smbOn = signal(cfg().smbEnabled);
+  const backgroundMode = signal(cfg().backgroundMode);
+  const lastDiscoveryRefresh = signal(0);
+  const autoStart = signal(false);
+  const autoStartReady = signal(false);
+  const autoStartBusy = signal(false);
+  const autoStartError = signal("");
+  const selectedLogText = signal("");
+  const logsCopied = signal(false);
+  let mainWindow: WindowRef | null = null;
+  let logSelectRef: ViewRef | null = null;
+  let logScrollRef: ScrollRef | null = null;
+
+  const compact = computed(() => windowSize().width < 860);
+  const currentPage = computed(() => tabs.find((item) => item.key === tab()) ?? tabs[0]);
+  const activeServiceNames = computed(() => {
+    const names: string[] = [];
+    if (ftpOn()) names.push("FTP");
+    if (mdnsOn()) names.push("mDNS");
+    if (smbOn()) names.push("SMB");
+    if (ztStatus().online) names.push("ZeroTier");
+    return names;
+  });
+  const serviceCount = () => activeServiceNames().length;
+  const statusLabel = () => (serviceCount() > 0 ? `${serviceCount()} 项服务运行中` : "等待开启服务");
+  const shortStatusLabel = () => (serviceCount() > 0 ? `${serviceCount()} 项运行` : "待机");
+  const statusTone = (): StatusTone => (serviceCount() > 0 ? "ok" : "idle");
 
   // 恢复外观偏好（跟随系统 / 浅色 / 深色）。
-  void Storage.getItem(APPEARANCE_KEY).then((value) => {
-    const mode = (value === "light" || value === "dark" ? value : "system") as Appearance;
-    appearance.set(mode);
-    setColorScheme(mode);
-  });
+  void restoreTheme();
 
   // 恢复服务状态（按配置启动 FTP / mDNS / ZeroTier）。
   try {
@@ -75,6 +158,60 @@ function App() {
   } catch (e) {
     logs.update((l) => [...l, `恢复服务失败: ${String(e)}`].slice(-100));
   }
+
+  // 应用在无可见主窗口时仍需存活：后台模式依靠托盘恢复，真正退出只走 Application.quit。
+  Application.setQuitMode("explicit");
+
+  const showMainWindow = () => {
+    const win = mainWindow ?? Window.get("main");
+    if (win) {
+      win.show();
+      win.focus();
+    }
+  };
+
+  // 再次启动应用时由系统转发 reopen；后台隐藏或已关闭主窗口时重新显示。
+  Application.on("reopen", showMainWindow);
+
+  // 后台任务模式：显示托盘入口，关闭主窗口只隐藏而不停止共享服务。
+  effect(() => {
+    if (!backgroundMode()) {
+      Tray.set(null);
+      return;
+    }
+    Tray.set({
+      icon: logo,
+      tooltip: "NSH NAS · 后台任务运行中",
+      onClick: () => showMainWindow(),
+      menu: [
+        { label: "显示主窗口", onSelect: () => showMainWindow() },
+        { type: "separator" },
+        { label: "退出 NSH NAS", onSelect: () => Application.quit() },
+      ],
+    });
+    return () => Tray.set(null);
+  });
+
+  // 开机自启以 Windows 实际状态为准，不把过期副本写回系统。
+  effect(() => {
+    let active = true;
+    void Application.launchAtLogin()
+      .then((enabled) => {
+        if (active) {
+          autoStart.set(enabled);
+          autoStartReady.set(true);
+        }
+      })
+      .catch((e) => {
+        if (active) {
+          autoStartError.set(`读取开机自启状态失败: ${String(e)}`);
+          autoStartReady.set(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  });
 
   // 轮询后台事件，更新 UI（根组件存活于整个应用，定时器无需清理）。
   setInterval(() => {
@@ -111,10 +248,106 @@ function App() {
     smbStatus.set(Nas.smbStatus());
   }, 300);
 
-  const setAppearance = (mode: Appearance) => {
-    appearance.set(mode);
-    setColorScheme(mode);
-    void Storage.setItem(APPEARANCE_KEY, mode);
+  // mDNS 持续监听；每 10 秒主动重新查询一次，加速新设备或改名设备的出现。
+  setInterval(() => {
+    if (!mdnsOn()) return;
+    try {
+      Nas.refreshDiscovery();
+      lastDiscoveryRefresh.set(Date.now());
+    } catch (e) {
+      logs.update((l) => [...l, `自动刷新局域网失败: ${String(e)}`].slice(-100));
+    }
+  }, DISCOVERY_REFRESH_MS);
+
+  // 日志页可见且没有正在选取文本时，跟随新日志滚动到底部。
+  effect(() => {
+    if (tab() === "logs" && selectedLogText() === "" && logs().length > 0) {
+      setTimeout(() => logScrollRef?.scrollTo({ y: 10_000_000, animated: false }), 16);
+    }
+  });
+
+  const refreshLan = () => {
+    if (!mdnsOn()) return;
+    try {
+      Nas.refreshDiscovery();
+      lastDiscoveryRefresh.set(Date.now());
+      logs.update((l) => [...l, "已手动刷新局域网设备"].slice(-100));
+    } catch (e) {
+      logs.update((l) => [...l, `刷新局域网失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const copyLogs = async () => {
+    if (logs().length === 0) return;
+    const text = logs()
+      .map((line, index) => `${String(index + 1).padStart(2, "0")}  ${line}`)
+      .join("\n");
+    try {
+      const result = await Clipboard.writeText(text);
+      if (result === "failed") throw new Error("系统剪贴板拒绝写入");
+      logsCopied.set(true);
+      setTimeout(() => logsCopied.set(false), 1600);
+    } catch (e) {
+      logs.update((l) => [...l, `复制日志失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const openShareFolder = (path: string) => {
+    try {
+      Nas.openFolder(path);
+      logs.update((l) => [...l, `已打开分享目录: ${path}`].slice(-100));
+    } catch (e) {
+      logs.update((l) => [...l, `打开分享目录失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const toggleBackgroundMode = (checked: boolean) => {
+    try {
+      Nas.setBackgroundMode(checked);
+      backgroundMode.set(checked);
+      logs.update((l) => [...l, checked ? "后台任务模式已开启：关闭窗口后将隐藏到托盘" : "后台任务模式已关闭"].slice(-100));
+    } catch (e) {
+      logs.update((l) => [...l, `后台任务模式保存失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const toggleAutoStart = async (checked: boolean) => {
+    if (autoStartBusy()) return;
+    autoStartBusy.set(true);
+    autoStartError.set("");
+    try {
+      await Application.setLaunchAtLogin(checked);
+      const actual = await Application.launchAtLogin();
+      autoStart.set(actual);
+      if (checked && !actual) {
+        autoStartError.set("系统尚未启用此启动项，请在“任务管理器 → 启动应用”中允许 NSH NAS。");
+      } else if (actual !== checked) {
+        autoStartError.set("Windows 的开机自启状态未改变，请检查系统启动项设置。");
+      } else {
+        logs.update((l) => [...l, actual ? "已开启开机自启" : "已关闭开机自启"].slice(-100));
+      }
+    } catch (e) {
+      autoStartError.set(`开机自启设置失败: ${String(e)}`);
+      try {
+        autoStart.set(await Application.launchAtLogin());
+      } catch {
+        // 保留原状态，避免把未知状态误显示为开启。
+      }
+    } finally {
+      autoStartBusy.set(false);
+    }
+  };
+
+  const handleClosePress = () => {
+    if (backgroundMode()) {
+      const win = mainWindow ?? Window.get("main");
+      if (win) {
+        win.hide();
+        logs.update((l) => [...l, "主窗口已隐藏到托盘，后台任务继续运行"].slice(-100));
+        return;
+      }
+    }
+    Application.quit();
   };
 
   // FTP 正在运行时改配置后重启，使密码/目录立即生效。
@@ -210,7 +443,6 @@ function App() {
         ],
       });
       if (res.action !== "ok") {
-        smbOn.set(false);
         return;
       }
       try {
@@ -219,7 +451,6 @@ function App() {
         // 新管理员进程已启动，旧进程优雅退出，释放窗口与资源。
         Application.quit();
       } catch (e) {
-        smbOn.set(false);
         logs.update((l) => [...l, `提权失败: ${String(e)}`].slice(-100));
       }
       return;
@@ -230,342 +461,659 @@ function App() {
       smbStatus.set(Nas.smbStatus());
       logs.update((l) => [...l, checked ? "SMB 共享已开启" : "SMB 共享已关闭"].slice(-100));
     } catch (e) {
-      smbOn.set(false);
       logs.update((l) => [...l, `SMB 操作失败: ${String(e)}`].slice(-100));
     }
   };
-
-  const themeModes: { id: Appearance; label: string }[] = [
-    { id: "system", label: "跟随系统" },
-    { id: "light", label: "浅色" },
-    { id: "dark", label: "深色" },
-  ];
 
   const dirName = (p: string) => {
     const parts = p.replace(/\\/g, "/").split("/").filter(Boolean);
     return parts[parts.length - 1] ?? p;
   };
 
-  return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
-      {/* 顶部标题栏 */}
+  function NavItem(props: { item: (typeof tabs)[number] }) {
+    const active = () => tab() === props.item.key;
+    return (
       <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          rowGap: 10,
-          columnGap: 12,
-          paddingHorizontal: 24,
-          paddingVertical: 14,
-          borderBottomWidth: 1,
-          borderBottomColor: colors.border,
-        }}
+        role="button"
+        accessibilityLabel={props.item.label}
+        testID={"tab-" + props.item.key}
+        onPress={() => tab.set(props.item.key)}
+        activeStyle={{ opacity: 0.72 }}
+        class={"flex-row items-center gap-3 rounded-xl px-3 py-2.5 " + (active() ? "bg-accent" : "bg-transparent")}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-          <Text style={{ fontSize: 20, fontWeight: "700", color: colors.foreground }}>
-            NSH NAS
+        <View class={"h-7 w-7 items-center justify-center rounded-lg " + (active() ? "bg-primary" : "bg-secondary")}>
+          <Text class={"text-sm font-semibold " + (active() ? "text-primary-foreground" : "text-muted-foreground")}>
+            {props.item.glyph}
           </Text>
-          <Badge variant={ftpOn() ? "default" : "outline"}>FTP</Badge>
-          <Badge variant={mdnsOn() ? "default" : "outline"}>mDNS</Badge>
-          <Badge variant={ztStatus().online ? "default" : "outline"}>ZeroTier</Badge>
-          <Badge variant={smbOn() ? "default" : "outline"}>SMB</Badge>
         </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-          <Text style={{ fontSize: 13, color: colors.mutedForeground }}>
-            {`本机 IP: ${primaryIp()}`}
+        <Text class={"text-sm " + (active() ? "font-semibold text-accent-foreground" : "text-sidebar-foreground")}>
+          {props.item.label}
+        </Text>
+      </View>
+    );
+  }
+
+  function Sidebar() {
+    return (
+      <View class="gap-5 border-r border-sidebar-border bg-sidebar px-4 py-5" style={{ width: 218 }}>
+        <View class="flex-row items-center gap-3">
+          <Image src={logo} style={{ width: 38, height: 38, borderRadius: 11 }} />
+          <View class="gap-0.5">
+            <Text class="text-base font-bold text-sidebar-foreground">NSH NAS</Text>
+            <Text class="text-[10px] font-semibold tracking-widest text-muted-foreground">NETWORK STORAGE</Text>
+          </View>
+        </View>
+        <View class="gap-1.5">
+          {tabs.map((item) => (
+            <NavItem item={item} />
+          ))}
+        </View>
+        <View class="flex-1" />
+        <View class="gap-2 rounded-2xl border border-sidebar-border bg-card p-3">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[11px] font-medium text-muted-foreground">当前状态</Text>
+            <View class={"h-2 w-2 rounded-full " + (serviceCount() > 0 ? "bg-success" : "bg-muted-foreground")} />
+          </View>
+          <Text class="text-sm font-semibold text-card-foreground">
+            {serviceCount() > 0 ? "服务运行中" : "待机"}
           </Text>
-          <View style={{ flexDirection: "row", gap: 4, padding: 4, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
-            {themeModes.map((m) => (
-              <Button
-                testID={`appearance-${m.id}`}
-                size="sm"
-                variant={appearance() === m.id ? "default" : "ghost"}
-                onPress={() => setAppearance(m.id)}
-              >
-                {m.label}
-              </Button>
-            ))}
+          <Text class="text-[11px] leading-4 text-muted-foreground">
+            {serviceCount() > 0 ? activeServiceNames().join(" · ") : "尚未开启共享服务"}
+          </Text>
+          <View class="h-px w-full bg-border" />
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[10px] text-muted-foreground">Native Shell</Text>
+            <Text class="text-[10px] font-mono text-muted-foreground">1.0.0</Text>
           </View>
         </View>
       </View>
+    );
+  }
 
-      {/* 侧边栏工作区 */}
-      <Tabs
-        orientation="vertical"
-        defaultValue="overview"
-        style={{ flex: 1, padding: 16 }}
-      >
-        <TabsList variant="line" size="md" style={{ width: 148 }}>
-          <TabsTrigger value="overview" icon={ICON_HOME}>概览</TabsTrigger>
-          <TabsTrigger value="shares" icon={ICON_FOLDER}>分享目录</TabsTrigger>
-          <TabsTrigger value="network" icon={ICON_NETWORK}>网络</TabsTrigger>
-          <TabsTrigger value="security" icon={ICON_SHIELD}>安全</TabsTrigger>
-          <TabsTrigger value="logs" icon={ICON_LOGS}>日志</TabsTrigger>
-        </TabsList>
-
-        {/*
-          TabsContent 由 Tabs 控制显隐；用 flex:1 + minHeight:0 让内容区独立滚动，
-          侧边栏保持固定。各分区内容按职责拆分，避免全部堆在一页。
-        */}
-        <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-          <TabsContent value="overview" style={{ flex: 1 }}>
-            <Scroll style={{ flex: 1 }}>
-              <View style={{ gap: 20 }}>
-                <Card>
-                  <CardHeader>
-                    <CardTitle>服务状态</CardTitle>
-                    <CardDescription>局域网与虚拟网服务总览</CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <View style={{ gap: 16 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                        <View style={{ gap: 2 }}>
-                          <Text style={{ fontSize: 14, fontWeight: "500", color: colors.foreground }}>FTP 服务</Text>
-                          <Text style={{ fontSize: 12, color: colors.mutedForeground }}>{`监听 0.0.0.0:${cfg().ftpPort}，提供文件共享`}</Text>
-                        </View>
-                        <Switch checked={ftpOn()} onCheckedChange={toggleFtp} />
-                      </View>
-                      <Separator />
-                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                        <View style={{ gap: 2 }}>
-                          <Text style={{ fontSize: 14, fontWeight: "500", color: colors.foreground }}>mDNS 自动发现</Text>
-                          <Text style={{ fontSize: 12, color: colors.mutedForeground }}>广播 _nasapp._tcp.local. 服务</Text>
-                        </View>
-                        <Switch checked={mdnsOn()} onCheckedChange={toggleMdns} />
-                      </View>
-                      <Separator />
-                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                        <View style={{ gap: 2 }}>
-                          <Text style={{ fontSize: 14, fontWeight: "500", color: colors.foreground }}>SMB 文件共享</Text>
-                          <Text style={{ fontSize: 12, color: colors.mutedForeground }}>
-                            {!smbStatus().serviceRunning
-                              ? "系统 SMB 服务未运行"
-                              : !smbStatus().admin
-                                ? "需以管理员身份运行以创建共享"
-                                : `${smbStatus().shares.length} 个共享 · 物理网 + ZeroTier`}
-                          </Text>
-                        </View>
-                        <Switch accessibilityLabel="SMB 文件共享" checked={smbOn()} onCheckedChange={toggleSmb} />
-                      </View>
-                      <Separator />
-                      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                        <Text style={{ fontSize: 14, color: colors.foreground }}>分享目录</Text>
-                        <Badge variant="outline">{`${shareDirs().length} 个`}</Badge>
-                      </View>
-                      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                        <Text style={{ fontSize: 14, color: colors.foreground }}>局域网设备</Text>
-                        <Badge variant="outline">{`${devices().length} 台`}</Badge>
-                      </View>
-                      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                        <Text style={{ fontSize: 14, color: colors.foreground }}>ZeroTier 虚拟 IP</Text>
-                        <Text style={{ fontSize: 13, color: colors.mutedForeground }}>
-                          {ztStatus().virtualIp || "未加入网络"}
-                        </Text>
-                      </View>
-                    </View>
-                  </CardContent>
-                </Card>
+  function Header() {
+    return (
+      <View class="border-b border-border bg-background px-4 py-3 md:px-6">
+        <If
+          when={compact()}
+          else={
+            <View class="flex-row items-center justify-between gap-4">
+              <View class="flex-1 gap-1">
+                <Text class="text-xl font-bold text-foreground">{currentPage().title}</Text>
+                <Text class="text-xs text-muted-foreground">{currentPage().subtitle}</Text>
               </View>
-            </Scroll>
-          </TabsContent>
-
-          <TabsContent value="shares" style={{ flex: 1 }}>
-            <Scroll style={{ flex: 1 }}>
-              <View style={{ gap: 20 }}>
-                <Card>
-                  <CardHeader>
-                    <CardTitle>分享目录</CardTitle>
-                    <CardDescription>{`${shareDirs().length} 个目录；FTP 与 SMB 共用，FTP 根目录下以文件夹名呈现`}</CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <View style={{ gap: 8 }}>
-                      {shareDirs().length === 0 ? (
-                        <Text style={{ fontSize: 13, color: colors.mutedForeground }}>还没有分享目录，请点击下方按钮添加。</Text>
-                      ) : (
-                        shareDirs().map((p) => (
-                          <View
-                            style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}
-                          >
-                            <View style={{ flex: 1, gap: 2 }}>
-                              <Text style={{ fontSize: 13, fontWeight: "500", color: colors.foreground }}>{dirName(p)}</Text>
-                              <Text style={{ fontSize: 11, color: colors.mutedForeground }}>{p}</Text>
-                            </View>
-                            <Button size="sm" variant="ghost" onPress={() => removeShareDir(p)}>
-                              移除
-                            </Button>
-                          </View>
-                        ))
-                      )}
-                      <Button variant="outline" size="sm" onPress={addShareDir}>
-                        {picking() ? "选择中…" : "添加分享目录…"}
-                      </Button>
-                    </View>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <CardTitle>服务参数</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <View style={{ gap: 12 }}>
-                      <View style={{ gap: 6 }}>
-                        <Text style={{ fontSize: 13, color: colors.mutedForeground }}>FTP 端口</Text>
-                        <Input value={String(cfg().ftpPort)} readOnly />
-                      </View>
-                      <View style={{ gap: 6 }}>
-                        <Text style={{ fontSize: 13, color: colors.mutedForeground }}>实例名称</Text>
-                        <Input value={cfg().instanceName} readOnly />
-                      </View>
-                    </View>
-                  </CardContent>
-                </Card>
+              <View class="flex-row items-center gap-2.5">
+                <ActionButton label="刷新局域网" small disabled={!mdnsOn()} onPress={refreshLan} testID="refresh-lan" />
+                <StatusPill label={statusLabel()} tone={statusTone()} />
               </View>
-            </Scroll>
-          </TabsContent>
-
-          <TabsContent value="network" style={{ flex: 1 }}>
-            <Scroll style={{ flex: 1 }}>
-              <View style={{ gap: 20 }}>
-                {/* ZeroTier 虚拟网 */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle>ZeroTier 虚拟网</CardTitle>
-                    <CardDescription>
-                      {`节点 ${ztStatus().nodeId || "启动中…"} · ${ztStatus().online ? "在线" : "等待网络"}`}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <View style={{ gap: 12 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                        <Badge variant={ztStatus().online ? "default" : "outline"}>
-                          {ztStatus().online ? "节点在线" : "节点离线"}
-                        </Badge>
-                        {ztStatus().virtualIp && (
-                          <Badge variant="outline">{`虚拟 IP: ${ztStatus().virtualIp}`}</Badge>
-                        )}
-                      </View>
-                      <View style={{ gap: 6 }}>
-                        <Text style={{ fontSize: 13, color: colors.mutedForeground }}>
-                          网络 ID（16 位十六进制；留空即离开）
-                        </Text>
-                        <Input
-                          value={ztInput()}
-                          onValueChange={(v) => ztInput.set(v)}
-                          placeholder="例如 8056c2e21c000001"
-                        />
-                      </View>
-                      <View style={{ flexDirection: "row", gap: 8 }}>
-                        <Button size="sm" onPress={applyZtNetwork}>
-                          {ztInput().trim() ? "加入网络" : "离开网络"}
-                        </Button>
-                      </View>
-                      <Text style={{ fontSize: 12, color: colors.mutedForeground }}>
-                        加入后，FTP 与 SMB 会同时监听物理网与 ZeroTier 虚拟 IP（分别需对应服务开启）
-                      </Text>
-                    </View>
-                  </CardContent>
-                </Card>
-
-                {/* 局域网发现 */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle>局域网发现</CardTitle>
-                    <CardDescription>{`${devices().length} 台设备`}</CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    {devices().length === 0 ? (
-                      <Text style={{ fontSize: 13, color: colors.mutedForeground }}>
-                        正在搜索 _nasapp._tcp.local. 服务…
-                      </Text>
-                    ) : (
-                      <View style={{ gap: 8 }}>
-                        {devices().map((d) => (
-                          <View
-                            style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}
-                          >
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
-                              <Text style={{ fontSize: 13, color: colors.foreground }}>{d.name}</Text>
-                              {d.isSelf && <Badge variant="outline">本机</Badge>}
-                            </View>
-                            <Text style={{ fontSize: 12, color: colors.mutedForeground }}>{d.detail}</Text>
-                          </View>
-                        ))}
-                      </View>
-                    )}
-                  </CardContent>
-                </Card>
-
-                {/* 网络接口 */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle>网络接口</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <View style={{ gap: 4 }}>
-                      {interfaces().map((i) => (
-                        <View style={{ flexDirection: "row", gap: 12 }}>
-                          <Text style={{ fontSize: 13, width: 130, color: colors.foreground }}>{i.ip}</Text>
-                          <Text style={{ fontSize: 12, color: colors.mutedForeground }}>{i.name}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  </CardContent>
-                </Card>
+            </View>
+          }
+        >
+          <View class="flex-row items-center justify-between gap-3">
+            <View class="flex-row items-center gap-2.5">
+              <Image src={logo} style={{ width: 30, height: 30, borderRadius: 9 }} />
+              <View class="gap-0.5">
+                <Text class="text-base font-bold text-foreground">NSH NAS</Text>
+                <Text class="text-[11px] text-muted-foreground">{currentPage().title}</Text>
               </View>
-            </Scroll>
-          </TabsContent>
+            </View>
+            <View class="flex-row items-center gap-2">
+              <ActionButton label="刷新局域网" small disabled={!mdnsOn()} onPress={refreshLan} testID="refresh-lan" />
+              <StatusPill label={shortStatusLabel()} tone={statusTone()} />
+            </View>
+          </View>
+        </If>
+      </View>
+    );
+  }
 
-          <TabsContent value="security" style={{ flex: 1 }}>
-            <Scroll style={{ flex: 1 }}>
-              <Card>
-                <CardHeader>
-                  <CardTitle>访问密码</CardTitle>
-                  <CardDescription>设置后 FTP 客户端需输入用户名与密码；留空用户名即匿名访问</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <View style={{ gap: 12 }}>
-                    <View style={{ gap: 6 }}>
-                      <Text style={{ fontSize: 13, color: colors.mutedForeground }}>用户名</Text>
-                      <Input value={username()} onValueChange={(v) => username.set(v)} placeholder="留空为匿名" />
-                    </View>
-                    <View style={{ gap: 6 }}>
-                      <Text style={{ fontSize: 13, color: colors.mutedForeground }}>密码</Text>
-                      <PasswordInput value={password()} onValueChange={(v) => password.set(v)} placeholder="访问密码" />
-                    </View>
-                    <View style={{ flexDirection: "row" }}>
-                      <Button size="sm" onPress={savePassword}>保存密码</Button>
-                    </View>
-                  </View>
-                </CardContent>
-              </Card>
-            </Scroll>
-          </TabsContent>
+  function MobileNav() {
+    return (
+      <View class="flex-row gap-1 border-b border-border bg-background px-3 py-2">
+        {tabs.map((item) => {
+          const active = () => tab() === item.key;
+          return (
+            <View
+              role="button"
+              accessibilityLabel={item.label}
+              testID={"tab-" + item.key}
+              onPress={() => tab.set(item.key)}
+              activeStyle={{ opacity: 0.72 }}
+              class={"flex-1 items-center gap-0.5 rounded-lg py-1.5 " + (active() ? "bg-accent" : "bg-transparent")}
+            >
+              <Text class={"text-sm " + (active() ? "text-accent-foreground" : "text-muted-foreground")}>{item.glyph}</Text>
+              <Text class={"text-[10px] " + (active() ? "font-semibold text-accent-foreground" : "text-muted-foreground")}>
+                {item.label}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+    );
+  }
 
-          <TabsContent value="logs" style={{ flex: 1 }}>
-            <Card style={{ flex: 1 }}>
-              <CardHeader>
-                <CardTitle>运行日志</CardTitle>
-                <CardDescription>服务状态与错误实时记录</CardDescription>
-              </CardHeader>
-              <CardContent style={{ flex: 1 }}>
-                <View style={{ flex: 1, minHeight: 240, borderRadius: 8, padding: 12, backgroundColor: colors.muted }}>
-                  <Scroll style={{ flex: 1 }}>
-                    {logs().map((line) => (
-                      <Text style={{ fontSize: 12, color: colors.mutedForeground }}>
-                        {line}
-                      </Text>
-                    ))}
-                  </Scroll>
-                </View>
-              </CardContent>
+  function OverviewPage() {
+    return (
+      <View class="gap-4">
+        <Card>
+          <View class="flex-row items-start justify-between gap-4">
+            <View class="flex-1 gap-1">
+              <Text class="text-[11px] font-semibold tracking-widest text-muted-foreground">SERVICE STATUS</Text>
+              <Text class="text-2xl font-bold text-card-foreground">
+                {serviceCount() > 0 ? `${serviceCount()} 项服务正在运行` : "等待开启服务"}
+              </Text>
+              <Text class="text-xs leading-5 text-muted-foreground">
+                {`本机 ${primaryIp()} · 局域网与虚拟网文件共享`}
+              </Text>
+            </View>
+            <StatusPill label={statusLabel()} tone={statusTone()} />
+          </View>
+          <View class="flex-row flex-wrap gap-2">
+            <Tag label={`FTP · ${cfg().ftpPort}`} tone={ftpOn() ? "info" : "neutral"} />
+            <Tag label="mDNS" tone={mdnsOn() ? "ok" : "neutral"} />
+            <Tag label="SMB" tone={smbOn() ? "ok" : "neutral"} />
+            <Tag label="ZeroTier" tone={ztStatus().online ? "info" : "neutral"} />
+          </View>
+          <View class="flex-row flex-wrap gap-2">
+            <Metric label="FTP 端口" value={String(cfg().ftpPort)} />
+            <Metric label="分享目录" value={`${shareDirs().length} 个`} />
+            <Metric label="局域网设备" value={`${devices().length} 台`} />
+            <Metric label="ZeroTier 虚拟 IP" value={ztStatus().virtualIp || "未加入"} mono={!!ztStatus().virtualIp} />
+          </View>
+        </Card>
+
+        <View class="flex-row flex-wrap gap-4">
+          <View style={{ flex: 1, minWidth: 360 }}>
+            <Card class="flex-1">
+              <SectionTitle title="服务控制" subtitle="按需启停局域网共享与系统服务" />
+              <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
+                <ToggleRow
+                  title="FTP 服务"
+                  description={`监听 0.0.0.0:${cfg().ftpPort}，提供文件共享`}
+                  checked={ftpOn()}
+                  onChange={toggleFtp}
+                  testID="ftp-toggle"
+                />
+                <Divider />
+                <ToggleRow
+                  title="mDNS 自动发现"
+                  description="广播 _nasapp._tcp.local. 服务，每 10 秒主动刷新"
+                  checked={mdnsOn()}
+                  onChange={toggleMdns}
+                  testID="mdns-toggle"
+                />
+                <Divider />
+                <ToggleRow
+                  title="SMB 文件共享"
+                  description={
+                    !smbStatus().serviceRunning
+                      ? "系统 SMB 服务未运行"
+                      : !smbStatus().admin
+                        ? "需以管理员身份运行以创建共享"
+                        : `${smbStatus().shares.length} 个共享 · 物理网 + ZeroTier`
+                  }
+                  checked={smbOn()}
+                  onChange={toggleSmb}
+                  testID="smb-toggle"
+                />
+              </View>
             </Card>
-          </TabsContent>
+          </View>
+
+          <View style={{ flex: 1, minWidth: 300 }}>
+            <Card class="flex-1">
+              <SectionTitle title="访问信息" subtitle="其他设备通过以下地址访问共享内容" />
+              <View class="gap-2 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+                <KeyValue label="FTP 地址" value={`ftp://${primaryIp()}:${cfg().ftpPort}`} mono />
+                <KeyValue label="实例名称" value={cfg().instanceName} />
+                <KeyValue label="认证方式" value={username() ? `账号 ${username()}` : password() ? "密码访问" : "匿名访问"} />
+                <KeyValue label="SMB 共享" value={smbOn() ? `${smbStatus().shares.length} 个共享` : "未开启"} />
+              </View>
+              <View class="flex-row flex-wrap gap-2">
+                <ActionButton label="管理分享目录" small onPress={() => tab.set("shares")} />
+                <ActionButton label="查看网络发现" small onPress={() => tab.set("network")} />
+                <ActionButton label="打开设置" small tone="ghost" onPress={() => tab.set("settings")} />
+              </View>
+            </Card>
+          </View>
         </View>
-      </Tabs>
-    </View>
+      </View>
+    );
+  }
+
+  function SharesPage() {
+    return (
+      <View class="flex-row flex-wrap gap-4">
+        <View style={{ flex: 1, minWidth: 340 }}>
+          <Card class="flex-1">
+            <SectionTitle
+              title="分享目录"
+              subtitle="FTP 与 SMB 共用；FTP 根目录下以文件夹名呈现"
+              right={<Tag label={`${shareDirs().length} 个`} />}
+            />
+            <If
+              when={shareDirs().length === 0}
+              else={
+                <View class="gap-2">
+                  {shareDirs().map((p, index) => (
+                    <View class="flex-row items-center gap-3 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+                      <View class="flex-1 gap-0.5">
+                        <Text class="text-sm font-medium text-card-foreground">{dirName(p)}</Text>
+                        <Text style={{ numberOfLines: 1 }} class="font-mono text-[11px] text-muted-foreground">
+                          {p}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-1">
+                        <ActionButton
+                          label="打开"
+                          small
+                          testID={`open-share-${index}`}
+                          onPress={() => openShareFolder(p)}
+                        />
+                        <ActionButton label="移除" small tone="ghost" onPress={() => removeShareDir(p)} />
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              }
+            >
+              <Empty title="还没有分享目录" detail="点击下方按钮添加需要共享的文件夹。" />
+            </If>
+            <View class="flex-row">
+              <ActionButton
+                label={picking() ? "选择中…" : "＋ 添加分享目录"}
+                tone="primary"
+                small
+                disabled={picking()}
+                onPress={addShareDir}
+              />
+            </View>
+          </Card>
+        </View>
+
+        <View style={{ flex: 1, minWidth: 300 }}>
+          <Card class="flex-1">
+            <SectionTitle title="服务参数" subtitle="当前实例的运行配置" />
+            <Field label="FTP 端口">
+              <TextInput value={String(cfg().ftpPort)} onChange={() => {}} editable={false} accessibilityLabel="FTP 端口" />
+            </Field>
+            <Field label="实例名称">
+              <TextInput value={cfg().instanceName} onChange={() => {}} editable={false} accessibilityLabel="实例名称" />
+            </Field>
+            <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+              <Text class="text-[11px] leading-5 text-muted-foreground">
+                FTP 根目录会显示每个分享文件夹的名称；修改端口或目录后，正在运行的 FTP 服务会自动重启。
+              </Text>
+            </View>
+          </Card>
+        </View>
+      </View>
+    );
+  }
+
+  function NetworkPage() {
+    return (
+      <View class="gap-4">
+        <View class="flex-row flex-wrap gap-4">
+          <View style={{ flex: 1, minWidth: 340 }}>
+            <Card class="flex-1">
+              <SectionTitle
+                title="ZeroTier 虚拟网"
+                subtitle={`节点 ${ztStatus().nodeId || "启动中…"} · ${ztStatus().online ? "在线" : "等待网络"}`}
+                right={
+                  <StatusPill
+                    label={ztStatus().online ? "节点在线" : "节点离线"}
+                    tone={ztStatus().online ? "ok" : "idle"}
+                  />
+                }
+              />
+              <View class="flex-row flex-wrap gap-2">
+                {ztStatus().virtualIp ? (
+                  <Tag label={`虚拟 IP · ${ztStatus().virtualIp}`} tone="info" />
+                ) : (
+                  <Tag label="尚未分配虚拟 IP" />
+                )}
+              </View>
+              <Field label="网络 ID" hint="16 位十六进制；留空即离开网络">
+                <TextInput
+                  value={ztInput()}
+                  onChange={(v) => ztInput.set(v)}
+                  placeholder="例如 8056c2e21c000001"
+                  accessibilityLabel="ZeroTier 网络 ID"
+                />
+              </Field>
+              <View class="flex-row flex-wrap gap-2">
+                <ActionButton
+                  label={ztInput().trim() ? "加入网络" : "离开网络"}
+                  tone={ztInput().trim() ? "primary" : "secondary"}
+                  small
+                  onPress={applyZtNetwork}
+                />
+              </View>
+              <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+                <Text class="text-[11px] leading-5 text-muted-foreground">
+                  加入后，FTP 与 SMB 会同时监听物理网与 ZeroTier 虚拟 IP（分别需对应服务开启）。
+                </Text>
+              </View>
+            </Card>
+          </View>
+
+          <View style={{ flex: 1, minWidth: 340 }}>
+            <Card class="flex-1">
+              <SectionTitle
+                title="局域网发现"
+                subtitle={`${devices().length} 台设备 · 每 10 秒自动刷新`}
+                right={<Tag label={mdnsOn() ? "发现中" : "已关闭"} tone={mdnsOn() ? "ok" : "neutral"} />}
+              />
+              <View class="flex-row items-center gap-2 rounded-lg bg-secondary/35 px-3 py-2">
+                <View class={"h-1.5 w-1.5 rounded-full " + (mdnsOn() ? "bg-primary" : "bg-muted-foreground")} />
+                <Text class="flex-1 text-[11px] leading-4 text-muted-foreground">
+                  {mdnsOn()
+                    ? `自动刷新：每 ${DISCOVERY_REFRESH_MS / 1000} 秒${lastDiscoveryRefresh() ? ` · 上次刷新 ${formatClock(lastDiscoveryRefresh())}` : ""}`
+                    : "mDNS 自动发现已关闭，开启后可刷新局域网设备。"}
+                </Text>
+              </View>
+              <If
+                when={devices().length === 0}
+                else={
+                  <View class="gap-1">
+                    {devices().map((d) => (
+                      <View class="flex-row items-center justify-between gap-3 border-b border-border py-2">
+                        <View class="flex-1 flex-row items-center gap-2">
+                          <Text style={{ numberOfLines: 1 }} class="text-xs text-card-foreground">
+                            {d.name}
+                          </Text>
+                          {d.isSelf && <Tag label="本机" tone="info" />}
+                        </View>
+                        <Text class="font-mono text-[11px] text-muted-foreground">{d.detail}</Text>
+                      </View>
+                    ))}
+                  </View>
+                }
+              >
+                <Empty
+                  title={mdnsOn() ? "正在搜索局域网设备…" : "当前不会发现局域网设备"}
+                  detail={mdnsOn() ? "正在浏览 _nasapp._tcp.local. 服务。" : "可在概览页重新开启 mDNS 自动发现。"}
+                />
+              </If>
+            </Card>
+          </View>
+        </View>
+
+        <Card>
+          <SectionTitle title="网络接口" subtitle={`本机主要地址 ${primaryIp()}`} />
+          <View class="gap-1">
+            {interfaces().map((i) => (
+              <View class="flex-row items-center gap-3 rounded-lg px-2 py-1.5">
+                <Text class="w-[130px] font-mono text-xs text-card-foreground">{i.ip}</Text>
+                <Text class="flex-1 text-xs text-muted-foreground">{i.name}</Text>
+              </View>
+            ))}
+          </View>
+        </Card>
+      </View>
+    );
+  }
+
+  function SecurityPage() {
+    return (
+      <View class="flex-row flex-wrap gap-4">
+        <View style={{ flex: 1, minWidth: 340 }}>
+          <Card class="flex-1">
+            <SectionTitle
+              title="访问密码"
+              subtitle="FTP 访问凭据；留空用户名即匿名访问"
+              right={<Tag label={username() ? "需要认证" : "匿名访问"} tone={username() ? "ok" : "warn"} />}
+            />
+            <Field label="用户名" hint="留空表示匿名访问">
+              <TextInput
+                value={username()}
+                onChange={(v) => username.set(v)}
+                placeholder="留空为匿名"
+                accessibilityLabel="FTP 用户名"
+              />
+            </Field>
+            <Field label="密码">
+              <TextInput
+                masked
+                value={password()}
+                onChange={(v) => password.set(v)}
+                placeholder="访问密码"
+                accessibilityLabel="FTP 密码"
+              />
+            </Field>
+            <View class="flex-row">
+              <ActionButton label="保存密码" tone="primary" small onPress={savePassword} />
+            </View>
+            <View class="rounded-xl border border-info/30 bg-info/10 px-3 py-2.5">
+              <Text class="text-[11px] leading-5 text-info">
+                修改后若 FTP 正在运行，服务会自动重启使密码立即生效。
+              </Text>
+            </View>
+          </Card>
+        </View>
+
+        <View style={{ flex: 1, minWidth: 300 }}>
+          <Card class="flex-1">
+            <SectionTitle title="SMB 权限" subtitle="由 Windows 账号与 NTFS 权限控制" />
+            <View class="gap-2.5 rounded-xl border border-border bg-secondary/35 px-3 py-3">
+              <Text class="text-xs leading-5 text-muted-foreground">
+                此处的账号密码仅用于 FTP。SMB 不使用应用内密码，需要 Windows 账号登录，并由分享目录的 NTFS 权限决定读写。
+              </Text>
+              <View class="flex-row flex-wrap gap-2">
+                <Tag label={smbOn() ? "SMB 已开启" : "SMB 未开启"} tone={smbOn() ? "ok" : "neutral"} />
+                <Tag label={smbStatus().admin ? "管理员" : "普通权限"} tone={smbStatus().admin ? "info" : "warn"} />
+              </View>
+            </View>
+            <Text class="text-[11px] leading-5 text-muted-foreground">
+              如在其他电脑访问 SMB 提示权限不足，请在 Windows 凭据中使用这台电脑上的账户，而不是这里的 FTP 密码。
+            </Text>
+          </Card>
+        </View>
+      </View>
+    );
+  }
+
+  function LogsPage() {
+    return (
+      <Card class="flex-1" style={{ flex: 1, minHeight: 0 }}>
+        <SectionTitle
+          title="运行日志"
+          subtitle="保留最近 100 条；拖动可选择日志文本。"
+          right={
+            <View class="flex-row items-center gap-2">
+              <Tag label={`${logs().length} 条`} tone="info" />
+              <ActionButton
+                label="全选"
+                small
+                tone="ghost"
+                disabled={logs().length === 0}
+                testID="select-all-logs"
+                onPress={() => logSelectRef?.selectAll()}
+              />
+              <ActionButton
+                label={logsCopied() ? "已复制" : "复制日志"}
+                small
+                disabled={logs().length === 0}
+                testID="copy-logs"
+                onPress={() => void copyLogs()}
+              />
+            </View>
+          }
+        />
+        <Scroll
+          ref={(node) => {
+            logScrollRef = node;
+          }}
+          testID="log-console"
+          class="flex-1 rounded-xl border border-border bg-console"
+          style={{ flex: 1, minHeight: 160 }}
+        >
+          <View
+            ref={(node) => {
+              logSelectRef = node;
+            }}
+            selectable
+            onSelectionChange={({ text }) => selectedLogText.set(text)}
+            testID="log-selectable"
+            class="gap-0.5 p-3 selection:bg-primary"
+          >
+            <If
+              when={logs().length > 0}
+              else={
+                <Text class="font-mono text-xs leading-5 text-console-muted">
+                  暂无运行日志。开启服务后，状态与错误会显示在这里。
+                </Text>
+              }
+            >
+              <View class="gap-0.5">
+                {logs().map((line, index) => (
+                  <View class="flex-row items-start gap-2 py-0.5">
+                    <Text class="w-[24px] font-mono text-[11px] leading-5 text-console-muted">
+                      {String(index + 1).padStart(2, "0")}
+                    </Text>
+                    <Text class="flex-1 font-mono text-xs leading-5 text-console-foreground">{line}</Text>
+                  </View>
+                ))}
+              </View>
+            </If>
+          </View>
+        </Scroll>
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
+          <View class="flex-row items-center gap-2">
+            <View class="h-1.5 w-1.5 rounded-full bg-primary" />
+            <Text class="text-[11px] text-muted-foreground">
+              拖动可选择日志文本，右键或 Ctrl/⌘+C 复制
+            </Text>
+          </View>
+          <Text class="text-[11px] text-muted-foreground" testID="log-selection-count">
+            {selectedLogText() ? `已选中 ${selectedLogText().length} 个字符` : "可选取文本"}
+          </Text>
+        </View>
+      </Card>
+    );
+  }
+
+  function Content() {
+    return (
+      <View class="flex-1" style={{ flex: 1, minHeight: 0 }}>
+        <If
+          when={tab() === "logs"}
+          else={
+            <Scroll class="flex-1" style={{ flex: 1 }} testID="main-scroll">
+              <View class="gap-4 p-4 md:p-6" style={{ width: "100%" }}>
+                <If when={tab() === "overview"}>
+                  <OverviewPage />
+                </If>
+                <If when={tab() === "shares"}>
+                  <SharesPage />
+                </If>
+                <If when={tab() === "network"}>
+                  <NetworkPage />
+                </If>
+                <If when={tab() === "security"}>
+                  <SecurityPage />
+                </If>
+                <If when={tab() === "settings"}>
+                  <SettingsPage />
+                </If>
+              </View>
+            </Scroll>
+          }
+        >
+          <View class="flex-1 gap-4 p-4 md:p-6" style={{ flex: 1, minHeight: 0 }}>
+            <LogsPage />
+          </View>
+        </If>
+      </View>
+    );
+  }
+
+  function SettingsPage() {
+    return (
+      <View class="gap-4">
+        <Card>
+          <SectionTitle title="外观" subtitle="跟随系统或固定外观；设置会保存在本机。" />
+          <ThemeSwitcher />
+        </Card>
+
+        <Card>
+          <SectionTitle title="启动与后台" subtitle="控制主窗口关闭后的行为与 Windows 登录启动" />
+          <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
+            <ToggleRow
+              title="后台任务模式"
+              description={
+                backgroundMode()
+                  ? "关闭窗口时隐藏到系统托盘，FTP、mDNS、ZeroTier 与 SMB 服务继续运行。右键托盘图标可退出应用。"
+                  : "关闭窗口时退出应用并停止共享服务。"
+              }
+              checked={backgroundMode()}
+              onChange={toggleBackgroundMode}
+              testID="background-mode-toggle"
+            />
+            <Divider />
+            <ToggleRow
+              title="开机自启"
+              description={
+                !autoStartReady()
+                  ? "正在读取 Windows 启动项…"
+                  : autoStart()
+                    ? "登录 Windows 后自动启动 NSH NAS。"
+                    : "登录 Windows 后不会自动启动。"
+              }
+              checked={autoStart()}
+              disabled={!autoStartReady() || autoStartBusy()}
+              onChange={toggleAutoStart}
+              testID="autostart-toggle"
+            />
+          </View>
+          <If when={!!autoStartError()}>
+            <Text class="text-xs leading-5 text-destructive">{autoStartError()}</Text>
+          </If>
+          <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+            <Text class="text-[11px] leading-5 text-muted-foreground">
+              开机自启由 Windows 启动项管理；若在系统设置中关闭，应用会把这里同步为未开启。
+            </Text>
+          </View>
+        </Card>
+      </View>
+    );
+  }
+
+  return (
+    <Window
+      id="main"
+      title="NSH NAS"
+      defaultSize={{ width: 1180, height: 800 }}
+      minSize={{ width: 760, height: 560 }}
+      closeOnPress={false}
+      onClosePress={handleClosePress}
+      ref={(node) => {
+        mainWindow = node;
+      }}
+    >
+      <View
+        class="flex-1 bg-background"
+        style={{
+          paddingTop: "env(safe-area-inset-top)",
+          paddingBottom: "env(safe-area-inset-bottom)",
+          paddingLeft: "env(safe-area-inset-left)",
+          paddingRight: "env(safe-area-inset-right)",
+        }}
+      >
+        <View class="flex-1 flex-row">
+          <If when={!compact()}>
+            <Sidebar />
+          </If>
+          <View class="flex-1" style={{ minWidth: 0 }}>
+            <Header />
+            <If when={compact()}>
+              <MobileNav />
+            </If>
+            <Content />
+          </View>
+        </View>
+      </View>
+    </Window>
   );
 }
 

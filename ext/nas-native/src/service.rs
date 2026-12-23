@@ -295,6 +295,15 @@ impl ServiceManager {
         }
     }
 
+    /// 主动重新发起局域网发现查询；未开启 mDNS 时返回错误。
+    pub fn refresh_discovery(&self) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.discovery.as_mut() {
+            Some(discovery) => discovery.refresh(),
+            None => Err("mDNS 自动发现未开启".to_owned()),
+        }
+    }
+
     /// 按当前配置同步服务状态（启动/停止）。
     pub fn apply_config(&self, cfg: &Config) -> Result<(), String> {
         // ZeroTier：先把网络 ID 设置好（不启动 FTP），再按 ftp_enabled 启动双网 FTP。

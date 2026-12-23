@@ -6,6 +6,7 @@ mod discovery;
 mod ftp;
 mod netif;
 mod service;
+mod shell;
 mod smb;
 mod zt;
 
@@ -55,6 +56,7 @@ pub struct ConfigJs {
     pub password: String,
     pub zt_network_id: String,
     pub smb_enabled: bool,
+    pub background_mode: bool,
 }
 
 /// 后台事件（TSX 对象）。
@@ -123,6 +125,7 @@ impl Nas {
             password: c.password,
             zt_network_id: c.zt_network_id,
             smb_enabled: c.smb_enabled,
+            background_mode: c.background_mode,
         }
     }
 
@@ -216,6 +219,24 @@ impl Nas {
                 },
             })
             .collect()
+    }
+
+    /// 主动重新发起局域网 mDNS 查询；界面保留当前设备列表，随后由新事件更新。
+    pub fn refresh_discovery() -> Result<(), String> {
+        manager().refresh_discovery()
+    }
+
+    /// 使用系统文件管理器打开一个分享目录。
+    pub fn open_folder(path: String) -> Result<(), String> {
+        shell::open_folder(&path)
+    }
+
+    /// 设置后台任务模式：关闭主窗口时隐藏到系统托盘并保持服务运行。
+    pub fn set_background_mode(enabled: bool) -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        cfg.background_mode = enabled;
+        mgr.set_config(cfg)
     }
 
     /// 本机主要 IP。

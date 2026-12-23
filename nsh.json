@@ -3,13 +3,19 @@
   "id": "com.nshnas.app",
   "version": "1.0.0",
   "build": 1,
+  "icon": "icon.png",
   "appearance": "system",
   "theme": "theme.json",
+  "singleInstance": true,
+  "window": {
+    "title": "NSH NAS",
+    "defaultSize": { "width": 1180, "height": 800 },
+    "minSize": { "width": 760, "height": 560 }
+  },
+  "application": {
+    "quitMode": "explicit"
+  },
   "dependencies": {
-    "shadcn-nsh": {
-      "github": "aningdev/shadcn-nsh",
-      "version": "^0.26.1"
-    },
     "nas-native": {
       "path": "ext/nas-native"
     }

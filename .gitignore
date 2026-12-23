@@ -3,3 +3,4 @@ target/
 ext/*/target/
 .cargo/
 .legacy-rust-backup/
+/release/

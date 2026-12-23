@@ -1,6 +1,6 @@
 # NSH NAS
 
-Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现，界面用 shadcn-nsh 组件，支持浅色 / 深色 / 跟随系统主题。
+Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现。界面采用蓝灰语义主题与自有的 `src/ui.tsx` 组件层，基于 NSH 原生视图与 `nsh/base` 行为控件，不依赖 shadcn-nsh；支持浅色 / 深色 / 跟随系统主题。
 
 采用 **mixed 模式**：TSX 负责界面（`App.tsx`），Rust 负责系统服务（`ext/nas-native/`，作为本地 nshm 模块导出给 TSX）。
 
@@ -8,11 +8,15 @@ Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现，界面
 
 - **FTP 服务**：被动模式（PASV/EPSV）、目录浏览、上传下载删除、访问密码认证、防目录穿越
 - **多分享目录**：通过系统文件夹选择器添加多个目录，FTP 根目录下以文件夹名呈现
+- **分享目录操作**：每个分享目录提供“打开”按钮，直接调用系统文件资源管理器打开该目录；也支持移除
 - **mDNS 自动发现**：广播 `_nasapp._tcp.local.`，浏览局域网设备并标出本机
 - **ZeroTier 虚拟网（M5）**：内置 libzt 用户态栈，输入 16 位网络 ID 加入 ZeroTier 网络；FTP 同时监听物理网与虚拟 IP，实现双网访问
 - **Windows SMB 共享（M6）**：通过 netapi32 把分享目录发布为系统文件共享；SMB 同时支持物理网与 ZeroTier 虚拟网——虚拟网侧在 libzt 虚拟 IP:445 上做 TCP 透明代理转发到本机系统 SMB。非管理员运行时点开启会弹确认框，确认后通过 UAC 以管理员身份重启应用并自动开启 SMB（Windows 无法原地提权）；安卓端虚拟网 SMB 需 Root 另议
+- **局域网发现刷新**：mDNS 持续浏览并实时接收设备事件；应用每 10 秒主动重新查询一次，也可点击右上角“刷新局域网”立即查询
+- **后台任务模式**：关闭主窗口后隐藏到系统托盘，FTP、mDNS、ZeroTier 与 SMB 服务继续运行；单击托盘图标或从托盘菜单恢复主窗口，托盘菜单可退出应用
+- **开机自启**：设置页可切换 Windows 登录后的自动启动；使用 NSH 的系统启动项接口，状态以 Windows 实际设置为准
 - **主题切换**：跟随系统 / 浅色 / 深色，偏好持久化
-- **运行日志**：服务状态与错误实时显示
+- **运行日志**：服务状态与错误实时显示；日志页占据右侧剩余高度并在内部滚动，支持鼠标拖选、全选与复制
 
 ## 开发
 
@@ -24,14 +28,18 @@ nsh run                      # 运行（Rust 改动会重启；TSX 热更新）
 nsh package --target windows # 打包 Windows 应用
 ```
 
-首次拉取 `shadcn-nsh` 依赖或打包需要网络；本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io。构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
+首次拉取 Rust 依赖或打包需要网络。本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io；构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
 
 ## 结构
 
 ```
-App.tsx                  TSX 界面（shadcn-nsh 组件 + 主题切换）
+App.tsx                  TSX 界面：页面组合、状态与 Windows 集成
 App.test.tsx             无界面测试
-theme.json               shadcn-nsh 主题令牌（明暗两套）
+src/ui.tsx               自有 UI 层：按钮、卡片、输入、开关、状态标签
+src/theme.ts             外观偏好恢复与主题切换
+src/components/ThemeSwitcher.tsx  三态外观图标切换
+icon.png                 1024×1024 应用图标（也用于窗口与托盘）
+theme.json               蓝灰语义主题令牌（明暗两套）
 nsh.json                 应用清单：appearance=system、theme、依赖
 ext/nas-native/          Rust nshm 模块（nas-native）
   src/lib.rs             #[module] Nas：暴露给 TSX 的 API
@@ -56,7 +64,7 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 ## 配置
 
 配置保存在 `%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`：
-`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`。
+`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`。
 
 外观偏好（跟随系统 / 浅色 / 深色）单独存在应用 Storage 的 `appearance` 键。
 

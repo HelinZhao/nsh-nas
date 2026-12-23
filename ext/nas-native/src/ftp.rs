@@ -41,23 +41,38 @@ pub(crate) trait FtpNet {
 /// 物理网 FTP 数据连接实现。
 pub(crate) struct TcpFtpNet {
     pasv: Option<TcpListener>,
+    local_ip: IpAddr,
 }
 
 impl TcpFtpNet {
-    pub fn new() -> Self {
-        Self { pasv: None }
+    pub fn new(local_ip: IpAddr) -> Self {
+        Self {
+            pasv: None,
+            local_ip,
+        }
     }
 }
 
 impl FtpNet for TcpFtpNet {
     type Data = TcpStream;
-    fn open_passive(&mut self, peer: SocketAddr) -> Result<SocketAddr, String> {
-        let listener = TcpListener::bind((peer.ip(), 0))
+    fn open_passive(&mut self, _peer: SocketAddr) -> Result<SocketAddr, String> {
+        // 被动监听必须绑定在服务端的本地接口，而不是控制连接的对端地址。
+        // 否则跨主机访问时绑定对端 IP 会失败，回退到 0.0.0.0 后 PASV 又会把
+        // 0.0.0.0 当成可连接地址发给客户端。
+        let bind_ip = match self.local_ip {
+            IpAddr::V4(ip) => ip,
+            IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+        };
+        let listener = TcpListener::bind((bind_ip, 0))
             .or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))
             .map_err(|e| format!("无法打开被动端口: {e}"))?;
-        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         self.pasv = Some(listener);
-        Ok(addr)
+        let advertised_ip = match self.local_ip {
+            IpAddr::V4(ip) if !ip.is_unspecified() => ip,
+            _ => Ipv4Addr::LOCALHOST,
+        };
+        Ok(SocketAddr::new(IpAddr::V4(advertised_ip), port))
     }
     fn take_passive(&mut self) -> Option<TcpStream> {
         let listener = self.pasv.take()?;
@@ -144,6 +159,10 @@ pub fn start(opts: FtpOptions, on_log: Arc<LogFn>) -> Result<FtpServer, String> 
                     Ok((stream, peer)) => {
                         let o = opts.clone();
                         let log = on_log.clone();
+                        let local_ip = stream
+                            .local_addr()
+                            .map(|addr| addr.ip())
+                            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
                         std::thread::Builder::new()
                             .name("nsh-ftp-session".to_owned())
                             .spawn(move || {
@@ -151,7 +170,7 @@ pub fn start(opts: FtpOptions, on_log: Arc<LogFn>) -> Result<FtpServer, String> 
                                 // 必须设回阻塞，否则 read_line 立即 WouldBlock。
                                 let _ = stream.set_nonblocking(false);
                                 let _ = stream.set_nodelay(true);
-                                let net = TcpFtpNet::new();
+                                let net = TcpFtpNet::new(local_ip);
                                 let reader = BufReader::new(match stream.try_clone() {
                                     Ok(s) => s,
                                     Err(e) => {
@@ -489,7 +508,15 @@ struct FileEntry {
 impl FileEntry {
     fn display(&self, _binary: bool) -> String {
         let kind = if self.is_dir { "d" } else { "-" };
-        format!("{}{}    {:>10}  {}", kind, if self.is_dir { "rwxr-xr-x" } else { "rw-r--r--" }, self.size, self.name)
+        // 使用标准 Unix `ls -l` 列格式。Windows WinINet（资源管理器）要求
+        // 链接数、属主、属组、大小和日期列齐全，否则会静默丢弃目录项。
+        format!(
+            "{}{} 1 owner group {:>10} Jan 01 00:00 {}",
+            kind,
+            if self.is_dir { "rwxr-xr-x" } else { "rw-r--r--" },
+            self.size,
+            self.name
+        )
     }
 }
 
@@ -678,8 +705,15 @@ mod tests {
             .split(',')
             .filter_map(|s| s.trim().parse().ok())
             .collect();
+        let ip = Ipv4Addr::new(
+            nums[0] as u8,
+            nums[1] as u8,
+            nums[2] as u8,
+            nums[3] as u8,
+        );
+        assert!(!ip.is_unspecified(), "PASV 不应广播 0.0.0.0: {r}");
         let port = nums[4] * 256 + nums[5];
-        let mut data = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut data = TcpStream::connect((ip, port)).unwrap();
         stream.write_all(cmd.as_bytes()).unwrap();
         let mut content = String::new();
         data.read_to_string(&mut content).unwrap();
@@ -687,6 +721,38 @@ mod tests {
         r.clear(); reader.read_line(&mut r).unwrap();
         r.clear(); reader.read_line(&mut r).unwrap();
         content
+    }
+
+    #[test]
+    fn passive_listener_uses_local_interface_not_remote_peer() {
+        let mut net = TcpFtpNet::new(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        // 模拟远端客户端地址；它未配置在服务端，不能作为被动监听绑定地址。
+        let peer: SocketAddr = "203.0.113.5:50000".parse().unwrap();
+        let addr = net.open_passive(peer).unwrap();
+        assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_ne!(addr.port(), 0);
+    }
+
+    #[test]
+    fn listing_uses_standard_unix_columns() {
+        let dir = FileEntry {
+            name: "FixedShare".to_owned(),
+            is_dir: true,
+            size: 0,
+        };
+        let file = FileEntry {
+            name: "hello.txt".to_owned(),
+            is_dir: false,
+            size: 18,
+        };
+        assert_eq!(
+            dir.display(false),
+            "drwxr-xr-x 1 owner group          0 Jan 01 00:00 FixedShare"
+        );
+        assert_eq!(
+            file.display(false),
+            "-rw-r--r-- 1 owner group         18 Jan 01 00:00 hello.txt"
+        );
     }
 
     #[test]

@@ -62,6 +62,9 @@ pub struct Config {
     /// 是否启用 Windows SMB 共享。
     #[serde(default)]
     pub smb_enabled: bool,
+    /// 后台任务模式：关闭主窗口时隐藏到系统托盘，服务继续运行。
+    #[serde(default)]
+    pub background_mode: bool,
 }
 
 impl Default for Config {
@@ -79,6 +82,7 @@ impl Default for Config {
             appearance: AppearanceMode::System,
             zt_network_id: String::new(),
             smb_enabled: false,
+            background_mode: false,
         }
     }
 }
