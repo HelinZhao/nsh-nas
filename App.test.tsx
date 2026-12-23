@@ -1,27 +1,37 @@
-// NSH NAS 界面的无界面测试：验证分区渲染、主题切换持久化与主要控件。
+// NSH NAS 界面的无界面测试：验证侧边栏导航、各分区内容与主题切换持久化。
 import { expect, open, test } from "nsh/test";
 
-test("renders the NAS dashboard sections", async () => {
-  const app = await open("./App.tsx");
+test("renders navigation and overview", async () => {
+  const app = await open("./App.tsx", { locale: "zh-CN" });
   const texts = app.texts();
   for (const label of [
     "NSH NAS",
-    "服务配置",
-    "FTP 服务",
-    "mDNS 自动发现",
-    "分享目录",
-    "添加分享目录…",
-    "访问密码",
-    "保存密码",
-    "ZeroTier 虚拟网",
-    "网络 ID（16 位十六进制；留空即离开）",
-    "离开网络",
-    "局域网发现",
-    "网络接口",
-    "运行日志",
+    "概览", "分享目录", "网络", "安全", "日志",
+    "服务状态", "FTP 服务", "mDNS 自动发现",
+    "ZeroTier 虚拟 IP", "局域网与虚拟网服务总览",
   ]) {
     expect(texts).toContain(label);
   }
+});
+
+test("navigates to each section", async () => {
+  const app = await open("./App.tsx", { locale: "zh-CN" });
+
+  await app.press("role:tab[分享目录]");
+  expect(app.texts()).toContain("添加分享目录…");
+  expect(app.texts()).toContain("服务参数");
+
+  await app.press("role:tab[网络]");
+  expect(app.texts()).toContain("ZeroTier 虚拟网");
+  expect(app.texts()).toContain("局域网发现");
+  expect(app.texts()).toContain("网络接口");
+
+  await app.press("role:tab[安全]");
+  expect(app.texts()).toContain("访问密码");
+  expect(app.texts()).toContain("保存密码");
+
+  await app.press("role:tab[日志]");
+  expect(app.texts()).toContain("运行日志");
 });
 
 test("switches appearance and keeps the choice in storage", async () => {
