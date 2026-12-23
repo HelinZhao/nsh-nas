@@ -6,6 +6,7 @@ mod discovery;
 mod ftp;
 mod netif;
 mod service;
+mod zt;
 
 use nsh_core::prelude::*;
 use service::ServiceManager;
@@ -51,6 +52,7 @@ pub struct ConfigJs {
     pub mdns_enabled: bool,
     pub username: String,
     pub password: String,
+    pub zt_network_id: String,
 }
 
 /// 后台事件（TSX 对象）。
@@ -73,6 +75,15 @@ pub struct EventJs {
 pub struct IfaceJs {
     pub name: String,
     pub ip: String,
+}
+
+/// ZeroTier 状态（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ZtStatusJs {
+    pub online: bool,
+    pub node_id: String,
+    pub network_id: String,
+    pub virtual_ip: String,
 }
 
 /// NAS 原生服务 API。
@@ -100,6 +111,7 @@ impl Nas {
             mdns_enabled: c.mdns_enabled,
             username: c.username,
             password: c.password,
+            zt_network_id: c.zt_network_id,
         }
     }
 
@@ -153,6 +165,13 @@ impl Nas {
                 },
                 service::AppEvent::MdnsState(on) => EventJs {
                     kind: "mdns".into(),
+                    text: String::new(),
+                    detail: String::new(),
+                    on,
+                    is_self: false,
+                },
+                service::AppEvent::ZtState(on) => EventJs {
+                    kind: "zt".into(),
                     text: String::new(),
                     detail: String::new(),
                     on,
@@ -249,5 +268,21 @@ impl Nas {
         cfg.username = username;
         cfg.password = password;
         mgr.set_config(cfg)
+    }
+
+    /// 设置 ZeroTier 网络 ID（16 位十六进制；空串表示离开）。
+    pub fn set_zt_network(network_id: String) -> Result<(), String> {
+        manager().set_zt_network(network_id)
+    }
+
+    /// 当前 ZeroTier 状态（在线、节点 ID、网络 ID、虚拟 IP）。
+    pub fn zt_status() -> ZtStatusJs {
+        let (online, node_id, network_id, virtual_ip) = manager().zt_status();
+        ZtStatusJs {
+            online,
+            node_id,
+            network_id,
+            virtual_ip,
+        }
     }
 }

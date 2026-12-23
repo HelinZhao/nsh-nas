@@ -29,6 +29,49 @@ impl FtpServer {
     }
 }
 
+/// FTP 数据连接的网络抽象：物理网用 TcpListener，虚拟网用 zts_bsd_* socket。
+pub(crate) trait FtpNet {
+    type Data: Read + Write;
+    /// 打开被动监听，返回要报告给客户端的地址。
+    fn open_passive(&mut self, peer: SocketAddr) -> Result<SocketAddr, String>;
+    /// 取出已接受的数据连接。
+    fn take_passive(&mut self) -> Option<Self::Data>;
+}
+
+/// 物理网 FTP 数据连接实现。
+pub(crate) struct TcpFtpNet {
+    pasv: Option<TcpListener>,
+}
+
+impl TcpFtpNet {
+    pub fn new() -> Self {
+        Self { pasv: None }
+    }
+}
+
+impl FtpNet for TcpFtpNet {
+    type Data = TcpStream;
+    fn open_passive(&mut self, peer: SocketAddr) -> Result<SocketAddr, String> {
+        let listener = TcpListener::bind((peer.ip(), 0))
+            .or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))
+            .map_err(|e| format!("无法打开被动端口: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        self.pasv = Some(listener);
+        Ok(addr)
+    }
+    fn take_passive(&mut self) -> Option<TcpStream> {
+        let listener = self.pasv.take()?;
+        let _ = listener.set_nonblocking(false);
+        match listener.accept() {
+            Ok((stream, _)) => Some(stream),
+            Err(e) => {
+                log::warn!("数据连接失败: {e}");
+                None
+            }
+        }
+    }
+}
+
 /// FTP 服务配置快照。
 #[derive(Debug, Clone)]
 pub struct FtpOptions {
@@ -50,7 +93,7 @@ impl FtpOptions {
     }
 }
 
-type LogFn = dyn Fn(&str) + Send + Sync + 'static;
+pub(crate) type LogFn = dyn Fn(&str) + Send + Sync + 'static;
 
 /// 规范化虚拟路径：以 `/` 开头，消解 `.` 与 `..`（不允许越过根）。
 fn normalize_virtual(p: &Path) -> PathBuf {
@@ -104,7 +147,19 @@ pub fn start(opts: FtpOptions, on_log: Arc<LogFn>) -> Result<FtpServer, String> 
                         std::thread::Builder::new()
                             .name("nsh-ftp-session".to_owned())
                             .spawn(move || {
-                                handle_session(stream, peer, o, log.as_ref());
+                                // Windows 上 accept 出的连接继承监听 socket 的非阻塞标志，
+                                // 必须设回阻塞，否则 read_line 立即 WouldBlock。
+                                let _ = stream.set_nonblocking(false);
+                                let _ = stream.set_nodelay(true);
+                                let net = TcpFtpNet::new();
+                                let reader = BufReader::new(match stream.try_clone() {
+                                    Ok(s) => s,
+                                    Err(e) => {
+                                        log(&format!("克隆连接失败: {e}"));
+                                        return;
+                                    }
+                                });
+                                serve_session(reader, stream, net, peer, o, log.as_ref());
                             })
                             .ok();
                     }
@@ -124,27 +179,21 @@ pub fn start(opts: FtpOptions, on_log: Arc<LogFn>) -> Result<FtpServer, String> 
     Ok(FtpServer { stop, bind_addr: bind_inner })
 }
 
-/// 处理一个客户端会话。
-fn handle_session(stream: TcpStream, peer: SocketAddr, opts: FtpOptions, log: &(LogFn)) {
-    // Windows 上 accept 出的 socket 会继承监听 socket 的非阻塞标志，
-    // 必须显式设回阻塞，否则读取会立即返回 WouldBlock 导致会话中断。
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_nodelay(true);
-    let reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(e) => {
-            log(&format!("克隆连接失败: {e}"));
-            return;
-        }
-    });
-    let mut writer = stream;
-
+/// 处理一个客户端会话（物理网与虚拟网共用）。
+pub(crate) fn serve_session<R: BufRead, W: Write, N: FtpNet>(
+    reader: R,
+    mut writer: W,
+    mut net: N,
+    peer: SocketAddr,
+    opts: FtpOptions,
+    log: &(LogFn),
+) {
     let mut session = Session {
         cwd: PathBuf::from("/"),
         authenticated: opts.username.is_empty(),
         opts: &opts,
         log,
-        pasv: None,
+        net: &mut net,
         peer,
         type_binary: false,
     };
@@ -215,7 +264,7 @@ fn handle_session(stream: TcpStream, peer: SocketAddr, opts: FtpOptions, log: &(
                 let _ = writer.write_all(b"200 Type set\r\n");
             }
             "PASV" => {
-                match session.open_passive() {
+                match session.net.open_passive(session.peer) {
                     Ok(addr) => {
                         let ip = match addr.ip() {
                             IpAddr::V4(v4) => v4,
@@ -233,7 +282,7 @@ fn handle_session(stream: TcpStream, peer: SocketAddr, opts: FtpOptions, log: &(
                 }
             }
             "EPSV" => {
-                match session.open_passive() {
+                match session.net.open_passive(session.peer) {
                     Ok(addr) => {
                         let _ = writer.write_all(format!("229 Entering Extended Passive Mode (|||{}|)\r\n", addr.port()).as_bytes());
                     }
@@ -245,7 +294,7 @@ fn handle_session(stream: TcpStream, peer: SocketAddr, opts: FtpOptions, log: &(
             "LIST" | "NLST" => {
                 let simplified = upper == "NLST";
                 let entries = session.list_entries(arg);
-                if let Some(data) = session.take_passive() {
+                if let Some(data) = session.net.take_passive() {
                     let _ = writer.write_all(b"150 Opening data connection\r\n");
                     let mut data = data;
                     for entry in entries {
@@ -266,7 +315,7 @@ fn handle_session(stream: TcpStream, peer: SocketAddr, opts: FtpOptions, log: &(
                 let path = session.resolve(arg);
                 match std::fs::File::open(&path) {
                     Ok(mut file) => {
-                        if let Some(mut data) = session.take_passive() {
+                        if let Some(mut data) = session.net.take_passive() {
                             let _ = writer.write_all(b"150 Opening data connection\r\n");
                             let mut buf = [0u8; 64 * 1024];
                             loop {
@@ -303,7 +352,7 @@ fn handle_session(stream: TcpStream, peer: SocketAddr, opts: FtpOptions, log: &(
                     .open(&path)
                 {
                     Ok(mut file) => {
-                        if let Some(mut data) = session.take_passive() {
+                        if let Some(mut data) = session.net.take_passive() {
                             let _ = writer.write_all(b"150 Opening data connection\r\n");
                             let mut buf = [0u8; 64 * 1024];
                             loop {
@@ -421,12 +470,12 @@ fn split_command(line: &str) -> (&str, &str) {
 }
 
 /// 单个 FTP 会话的状态。
-struct Session<'a> {
+struct Session<'a, N: FtpNet> {
     cwd: PathBuf,
     authenticated: bool,
     opts: &'a FtpOptions,
     log: &'a LogFn,
-    pasv: Option<TcpListener>,
+    net: &'a mut N,
     peer: SocketAddr,
     type_binary: bool,
 }
@@ -444,7 +493,7 @@ impl FileEntry {
     }
 }
 
-impl<'a> Session<'a> {
+impl<'a, N: FtpNet> Session<'a, N> {
     fn log(&self, msg: &str) {
         (self.log)(&format!("[{}] {}", self.peer, msg));
     }
@@ -548,26 +597,6 @@ impl<'a> Session<'a> {
         entries
     }
 
-    fn open_passive(&mut self) -> Result<SocketAddr, String> {
-        let listener = TcpListener::bind((self.peer.ip(), 0))
-            .or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))
-            .map_err(|e| format!("无法打开被动端口: {e}"))?;
-        let addr = listener.local_addr().map_err(|e| e.to_string())?;
-        self.pasv = Some(listener);
-        Ok(addr)
-    }
-
-    fn take_passive(&mut self) -> Option<TcpStream> {
-        let listener = self.pasv.take()?;
-        let _ = listener.set_nonblocking(false);
-        match listener.accept() {
-            Ok((stream, _)) => Some(stream),
-            Err(e) => {
-                self.log(&format!("数据连接失败: {e}"));
-                None
-            }
-        }
-    }
 }
 
 #[cfg(test)]

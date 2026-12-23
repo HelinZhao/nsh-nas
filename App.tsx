@@ -17,7 +17,7 @@ import { Input } from "shadcn-nsh/input";
 import { PasswordInput } from "shadcn-nsh/password-input";
 import { Separator } from "shadcn-nsh/separator";
 import { colors } from "shadcn-nsh/theme";
-import { Nas, type ConfigJs, type EventJs, type IfaceJs } from "nas-native";
+import { Nas, type ConfigJs, type EventJs, type IfaceJs, type ZtStatusJs } from "nas-native";
 
 type Appearance = "system" | "light" | "dark";
 
@@ -48,6 +48,8 @@ function App() {
   const username = signal(cfg().username);
   const password = signal(cfg().password);
   const picking = signal(false);
+  const ztInput = signal(cfg().ztNetworkId);
+  const ztStatus = signal<ZtStatusJs>(Nas.ztStatus());
 
   // 恢复外观偏好（跟随系统 / 浅色 / 深色）。
   effect(() => {
@@ -99,6 +101,7 @@ function App() {
             break;
         }
       }
+      ztStatus.set(Nas.ztStatus());
     }, 300);
     return () => clearInterval(timer);
   });
@@ -178,6 +181,16 @@ function App() {
       logs.update((l) => [...l, msg].slice(-100));
     } catch (e) {
       logs.update((l) => [...l, `保存密码失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const applyZtNetwork = () => {
+    try {
+      Nas.setZtNetwork(ztInput());
+      ztStatus.set(Nas.ztStatus());
+      logs.update((l) => [...l, ztInput().trim() ? "ZeroTier 网络已更新" : "已离开 ZeroTier 网络"].slice(-100));
+    } catch (e) {
+      logs.update((l) => [...l, `ZeroTier 设置失败: ${String(e)}`].slice(-100));
     }
   };
 
@@ -325,6 +338,46 @@ function App() {
                     保存密码
                   </Button>
                 </View>
+              </View>
+            </CardContent>
+          </Card>
+
+          {/* ZeroTier 虚拟网 */}
+          <Card>
+            <CardHeader>
+              <CardTitle>ZeroTier 虚拟网</CardTitle>
+              <CardDescription>
+                {`节点 ${ztStatus().nodeId || "启动中…"} · ${ztStatus().online ? "在线" : "等待网络"}`}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <View style={{ gap: 12 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Badge variant={ztStatus().online ? "default" : "outline"}>
+                    {ztStatus().online ? "节点在线" : "节点离线"}
+                  </Badge>
+                  {ztStatus().virtualIp && (
+                    <Badge variant="outline">{`虚拟 IP: ${ztStatus().virtualIp}`}</Badge>
+                  )}
+                </View>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ fontSize: 13, color: colors.mutedForeground }}>
+                    网络 ID（16 位十六进制；留空即离开）
+                  </Text>
+                  <Input
+                    value={ztInput()}
+                    onValueChange={(v) => ztInput.set(v)}
+                    placeholder="例如 8056c2e21c000001"
+                  />
+                </View>
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <Button size="sm" onPress={applyZtNetwork}>
+                    {ztInput().trim() ? "加入网络" : "离开网络"}
+                  </Button>
+                </View>
+                <Text style={{ fontSize: 12, color: colors.mutedForeground }}>
+                  加入后，FTP 会同时监听物理网与 ZeroTier 虚拟 IP（需 FTP 服务开启）
+                </Text>
               </View>
             </CardContent>
           </Card>

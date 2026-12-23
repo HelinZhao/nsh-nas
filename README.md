@@ -9,6 +9,7 @@ Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现，界面
 - **FTP 服务**：被动模式（PASV/EPSV）、目录浏览、上传下载删除、访问密码认证、防目录穿越
 - **多分享目录**：通过系统文件夹选择器添加多个目录，FTP 根目录下以文件夹名呈现
 - **mDNS 自动发现**：广播 `_nasapp._tcp.local.`，浏览局域网设备并标出本机
+- **ZeroTier 虚拟网（M5）**：内置 libzt 用户态栈，输入 16 位网络 ID 加入 ZeroTier 网络；FTP 同时监听物理网与虚拟 IP，实现双网访问
 - **主题切换**：跟随系统 / 浅色 / 深色，偏好持久化
 - **运行日志**：服务状态与错误实时显示
 
@@ -34,16 +35,26 @@ nsh.json                 应用清单：appearance=system、theme、依赖
 ext/nas-native/          Rust nshm 模块（nas-native）
   src/lib.rs             #[module] Nas：暴露给 TSX 的 API
   src/config.rs          配置持久化（%APPDATA%\NSH-NAS\config.json）
-  src/ftp.rs             轻量 FTP 服务端（多目录映射）
+  src/ftp.rs             轻量 FTP 服务端（多目录映射，FtpNet 抽象）
+  src/zt.rs              libzt FFI 与虚拟网 FTP（复用 FTP 命令逻辑）
   src/discovery.rs       mDNS 注册与浏览
   src/netif.rs           网卡枚举
   src/service.rs         服务编排与事件汇聚
+  build.rs               链接 native/win-x64/zt.lib
+  native/win-x64/zt.lib  libzt Windows x64 Release 静态库（19MB）
+  native/include/        ZeroTierSockets.h
 ```
+
+### libzt 原生库（Windows x64）
+
+`zt.lib` 由 `zerotier/libzt` 源码（含 ZeroTierOne 子模块）用 VS 2026 的 CMake + Ninja 编译（`-DBUILD_HOST=1 -DZTS_DISABLE_CENTRAL_API=1`，Release x64），`INCLUDE` 需补 `ext/ZeroTierOne/ext`（nlohmann/json.hpp）。源码构建目录在 `D:\codes\libzt`（项目外）。重新编译命令见工作日志。
+
+ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 
 ## 配置
 
 配置保存在 `%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`：
-`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`。
+`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`。
 
 外观偏好（跟随系统 / 浅色 / 深色）单独存在应用 Storage 的 `appearance` 键。
 

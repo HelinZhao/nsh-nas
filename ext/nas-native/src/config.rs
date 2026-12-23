@@ -56,6 +56,9 @@ pub struct Config {
     /// 外观模式（跟随系统 / 浅色 / 深色）。
     #[serde(default)]
     pub appearance: AppearanceMode,
+    /// ZeroTier 网络 ID（16 位十六进制，空表示未加入）。
+    #[serde(default)]
+    pub zt_network_id: String,
 }
 
 impl Default for Config {
@@ -71,6 +74,7 @@ impl Default for Config {
             username: String::new(),
             password: String::new(),
             appearance: AppearanceMode::System,
+            zt_network_id: String::new(),
         }
     }
 }

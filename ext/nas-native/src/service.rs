@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::discovery::{channel, Discovery, DiscoveryEvent};
 use crate::ftp::{start as ftp_start, FtpOptions, FtpServer};
 use crate::netif;
+use crate::zt::{self, ZtFtpService};
 use std::sync::{Arc, Mutex};
 
 /// 汇聚到 UI 的事件。
@@ -20,6 +21,8 @@ pub enum AppEvent {
     FtpState(bool),
     /// mDNS 注册状态变化。
     MdnsState(bool),
+    /// ZeroTier 状态变化（节点在线 / 已入网）。
+    ZtState(bool),
     /// 发现的设备。
     Device(crate::discovery::DiscoveredDevice),
     /// 设备消失。
@@ -38,6 +41,8 @@ pub struct ServiceManager {
 struct Inner {
     config: Config,
     ftp: Option<FtpServer>,
+    zt_ftp: Option<ZtFtpService>,
+    zt_net_id: Option<u64>,
     discovery: Option<Discovery>,
     disc_tx: std::sync::mpsc::Sender<DiscoveryEvent>,
     disc_rx: Option<std::sync::mpsc::Receiver<DiscoveryEvent>>,
@@ -51,6 +56,8 @@ impl ServiceManager {
             inner: Mutex::new(Inner {
                 config: Config::load(),
                 ftp: None,
+                zt_ftp: None,
+                zt_net_id: None,
                 discovery: None,
                 disc_tx,
                 disc_rx: Some(disc_rx),
@@ -101,7 +108,40 @@ impl ServiceManager {
         self.inner.lock().unwrap().ftp.is_some()
     }
 
-    /// 启动 FTP 服务。
+    /// 根据配置构造 FTP 选项。
+    fn ftp_options(cfg: &Config) -> FtpOptions {
+        let dirs: Vec<std::path::PathBuf> = cfg
+            .effective_dirs()
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        FtpOptions {
+            port: cfg.ftp_port,
+            share_dirs: dirs,
+            username: cfg.username.clone(),
+            password: cfg.password.clone(),
+        }
+    }
+
+    /// 启动虚拟网 FTP（若已加入 ZeroTier 网络）。
+    fn start_zt_ftp(inner: &mut Inner, tx: &std::sync::mpsc::Sender<AppEvent>) -> Result<(), String> {
+        if inner.zt_ftp.is_some() {
+            return Ok(());
+        }
+        let Some(net_id) = inner.zt_net_id else {
+            return Ok(());
+        };
+        let opts = Self::ftp_options(&inner.config);
+        let log_tx = tx.clone();
+        let log = move |msg: &str| {
+            let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
+        };
+        let svc = zt::start_ftp(net_id, opts, Arc::new(log))?;
+        inner.zt_ftp = Some(svc);
+        Ok(())
+    }
+
+    /// 启动 FTP 服务（物理网 + ZeroTier 虚拟网）。
     pub fn start_ftp(&self) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
         if inner.ftp.is_some() {
@@ -112,30 +152,77 @@ impl ServiceManager {
         let log = move |msg: &str| {
             let _ = tx.send(AppEvent::Log(msg.to_owned()));
         };
-        let dirs: Vec<std::path::PathBuf> = cfg
-            .effective_dirs()
-            .into_iter()
-            .map(std::path::PathBuf::from)
-            .collect();
-        let opts = FtpOptions {
-            port: cfg.ftp_port,
-            share_dirs: dirs,
-            username: cfg.username.clone(),
-            password: cfg.password.clone(),
-        };
+        let opts = Self::ftp_options(&cfg);
         let server = ftp_start(opts, Arc::new(log))?;
         inner.ftp = Some(server);
+        let _ = Self::start_zt_ftp(&mut inner, &self.tx);
         let _ = self.tx.send(AppEvent::FtpState(true));
         Ok(())
     }
 
-    /// 停止 FTP 服务。
+    /// 停止 FTP 服务（物理网 + 虚拟网）。
     pub fn stop_ftp(&self) {
         let mut inner = self.inner.lock().unwrap();
         if let Some(server) = inner.ftp.take() {
             server.stop();
-            let _ = self.tx.send(AppEvent::FtpState(false));
         }
+        if let Some(svc) = inner.zt_ftp.take() {
+            svc.stop();
+        }
+        let _ = self.tx.send(AppEvent::FtpState(false));
+    }
+
+    /// 设置 ZeroTier 网络 ID（16 位十六进制；空串表示离开）。
+    pub fn set_zt_network(&self, id_str: String) -> Result<(), String> {
+        let trimmed = id_str.trim().replace(['-', ' '], "");
+        let new_id: Option<u64> = if trimmed.is_empty() {
+            None
+        } else {
+            Some(u64::from_str_radix(&trimmed, 16)
+                .map_err(|_| "网络 ID 应为 16 位十六进制字符".to_owned())?)
+        };
+        let mut inner = self.inner.lock().unwrap();
+        let old_id = inner.zt_net_id;
+        if old_id != new_id {
+            let log_tx = self.tx.clone();
+            let log = move |msg: &str| {
+                let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
+            };
+            if let Some(old) = old_id {
+                let _ = zt::leave(old);
+            }
+            if let Some(svc) = inner.zt_ftp.take() {
+                svc.stop();
+            }
+            inner.zt_net_id = new_id;
+            if let Some(id) = new_id {
+                zt::join(id)?;
+                let _ = log(&format!("已加入 ZeroTier 网络 {:016x}", id));
+                if inner.ftp.is_some() {
+                    let _ = Self::start_zt_ftp(&mut inner, &self.tx);
+                }
+            } else {
+                let _ = log("已离开 ZeroTier 网络");
+            }
+            let _ = self.tx.send(AppEvent::ZtState(new_id.is_some()));
+        }
+        let mut cfg = inner.config.clone();
+        cfg.zt_network_id = new_id.map(|id| format!("{id:016x}")).unwrap_or_default();
+        cfg.save()?;
+        inner.config = cfg;
+        Ok(())
+    }
+
+    /// ZeroTier 状态：(在线, 节点 ID, 当前网络 ID, 虚拟 IP)。
+    pub fn zt_status(&self) -> (bool, String, String, String) {
+        let inner = self.inner.lock().unwrap();
+        let online = zt::is_online();
+        let node = zt::node_id();
+        let (net_str, ip) = match inner.zt_net_id {
+            Some(id) => (format!("{id:016x}"), zt::virtual_ip(id)),
+            None => (String::new(), String::new()),
+        };
+        (online, node, net_str, ip)
     }
 
     /// 启动 mDNS 注册与浏览。
@@ -165,6 +252,15 @@ impl ServiceManager {
 
     /// 按当前配置同步服务状态（启动/停止）。
     pub fn apply_config(&self, cfg: &Config) -> Result<(), String> {
+        // ZeroTier：先把网络 ID 设置好（不启动 FTP），再按 ftp_enabled 启动双网 FTP。
+        let trimmed = cfg.zt_network_id.trim().replace(['-', ' '], "");
+        if !trimmed.is_empty() {
+            if let Ok(id) = u64::from_str_radix(&trimmed, 16) {
+                if self.inner.lock().unwrap().zt_net_id != Some(id) {
+                    let _ = self.set_zt_network(trimmed.clone());
+                }
+            }
+        }
         // FTP。
         if cfg.ftp_enabled && !self.is_ftp_running() {
             self.start_ftp()?;
