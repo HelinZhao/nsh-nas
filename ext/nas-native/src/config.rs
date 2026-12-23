@@ -59,6 +59,9 @@ pub struct Config {
     /// ZeroTier 网络 ID（16 位十六进制，空表示未加入）。
     #[serde(default)]
     pub zt_network_id: String,
+    /// 是否启用 Windows SMB 共享。
+    #[serde(default)]
+    pub smb_enabled: bool,
 }
 
 impl Default for Config {
@@ -75,6 +78,7 @@ impl Default for Config {
             password: String::new(),
             appearance: AppearanceMode::System,
             zt_network_id: String::new(),
+            smb_enabled: false,
         }
     }
 }

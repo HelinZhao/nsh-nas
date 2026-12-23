@@ -7,7 +7,7 @@ test("renders navigation and overview", async () => {
   for (const label of [
     "NSH NAS",
     "概览", "分享目录", "网络", "安全", "日志",
-    "服务状态", "FTP 服务", "mDNS 自动发现",
+    "服务状态", "FTP 服务", "mDNS 自动发现", "SMB 文件共享",
     "ZeroTier 虚拟 IP", "局域网与虚拟网服务总览",
   ]) {
     expect(texts).toContain(label);
@@ -32,6 +32,16 @@ test("navigates to each section", async () => {
 
   await app.press("role:tab[日志]");
   expect(app.texts()).toContain("运行日志");
+});
+
+test("asks for elevation when enabling SMB without admin rights", async () => {
+  const app = await open("./App.tsx", { locale: "zh-CN" });
+  // headless 环境非管理员，点击 SMB 开关应弹出提权确认框。
+  app.onDialog(() => "取消");
+  await app.press("label:SMB 文件共享");
+  await app.waitUntil(() => app.dialogs().length > 0);
+  expect(app.dialogs()[0].title).toBe("需要管理员权限");
+  expect(app.dialogs()[0].buttons).toContain("确定并提权");
 });
 
 test("switches appearance and keeps the choice in storage", async () => {

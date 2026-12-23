@@ -8,6 +8,8 @@ import {
   Scroll,
 } from "nsh";
 import { addTranslations } from "nsh/i18n";
+import { AlertDialog } from "nsh/base";
+import { Application } from "nsh/desktop";
 import { Button } from "shadcn-nsh/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "shadcn-nsh/card";
 import { Badge } from "shadcn-nsh/badge";
@@ -17,7 +19,7 @@ import { PasswordInput } from "shadcn-nsh/password-input";
 import { Separator } from "shadcn-nsh/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "shadcn-nsh/tabs";
 import { colors } from "shadcn-nsh/theme";
-import { Nas, type ConfigJs, type EventJs, type IfaceJs, type ZtStatusJs } from "nas-native";
+import { Nas, type ConfigJs, type EventJs, type IfaceJs, type SmbStatusJs, type ZtStatusJs } from "nas-native";
 
 type Appearance = "system" | "light" | "dark";
 
@@ -57,6 +59,8 @@ function App() {
   const picking = signal(false);
   const ztInput = signal(cfg().ztNetworkId);
   const ztStatus = signal<ZtStatusJs>(Nas.ztStatus());
+  const smbStatus = signal<SmbStatusJs>(Nas.smbStatus());
+  const smbOn = signal(cfg().smbEnabled);
 
   // 恢复外观偏好（跟随系统 / 浅色 / 深色）。
   void Storage.getItem(APPEARANCE_KEY).then((value) => {
@@ -104,6 +108,7 @@ function App() {
       }
     }
     ztStatus.set(Nas.ztStatus());
+    smbStatus.set(Nas.smbStatus());
   }, 300);
 
   const setAppearance = (mode: Appearance) => {
@@ -193,6 +198,43 @@ function App() {
     }
   };
 
+  const toggleSmb = async (checked: boolean) => {
+    if (checked && !smbStatus().admin) {
+      // Windows 无法原地提权：弹确认框，用户同意后通过 UAC 以管理员身份重启应用。
+      const res = await AlertDialog.show({
+        title: "需要管理员权限",
+        description: "创建 SMB 共享需要管理员权限。点击“确定”后将弹出系统授权并重启本应用，重启后自动开启 SMB 共享。",
+        actions: [
+          { id: "ok", label: "确定并提权", role: "default" },
+          { id: "cancel", label: "取消", role: "cancel" },
+        ],
+      });
+      if (res.action !== "ok") {
+        smbOn.set(false);
+        return;
+      }
+      try {
+        Nas.elevateAndEnableSmb();
+        logs.update((l) => [...l, "正在请求管理员权限并重启…"].slice(-100));
+        // 新管理员进程已启动，旧进程优雅退出，释放窗口与资源。
+        Application.quit();
+      } catch (e) {
+        smbOn.set(false);
+        logs.update((l) => [...l, `提权失败: ${String(e)}`].slice(-100));
+      }
+      return;
+    }
+    try {
+      Nas.setSmb(checked);
+      smbOn.set(checked);
+      smbStatus.set(Nas.smbStatus());
+      logs.update((l) => [...l, checked ? "SMB 共享已开启" : "SMB 共享已关闭"].slice(-100));
+    } catch (e) {
+      smbOn.set(false);
+      logs.update((l) => [...l, `SMB 操作失败: ${String(e)}`].slice(-100));
+    }
+  };
+
   const themeModes: { id: Appearance; label: string }[] = [
     { id: "system", label: "跟随系统" },
     { id: "light", label: "浅色" },
@@ -228,6 +270,7 @@ function App() {
           <Badge variant={ftpOn() ? "default" : "outline"}>FTP</Badge>
           <Badge variant={mdnsOn() ? "default" : "outline"}>mDNS</Badge>
           <Badge variant={ztStatus().online ? "default" : "outline"}>ZeroTier</Badge>
+          <Badge variant={smbOn() ? "default" : "outline"}>SMB</Badge>
         </View>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
           <Text style={{ fontSize: 13, color: colors.mutedForeground }}>
@@ -293,6 +336,20 @@ function App() {
                         <Switch checked={mdnsOn()} onCheckedChange={toggleMdns} />
                       </View>
                       <Separator />
+                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                        <View style={{ gap: 2 }}>
+                          <Text style={{ fontSize: 14, fontWeight: "500", color: colors.foreground }}>SMB 文件共享</Text>
+                          <Text style={{ fontSize: 12, color: colors.mutedForeground }}>
+                            {!smbStatus().serviceRunning
+                              ? "系统 SMB 服务未运行"
+                              : !smbStatus().admin
+                                ? "需以管理员身份运行以创建共享"
+                                : `${smbStatus().shares.length} 个共享 · 物理网 + ZeroTier`}
+                          </Text>
+                        </View>
+                        <Switch accessibilityLabel="SMB 文件共享" checked={smbOn()} onCheckedChange={toggleSmb} />
+                      </View>
+                      <Separator />
                       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                         <Text style={{ fontSize: 14, color: colors.foreground }}>分享目录</Text>
                         <Badge variant="outline">{`${shareDirs().length} 个`}</Badge>
@@ -320,7 +377,7 @@ function App() {
                 <Card>
                   <CardHeader>
                     <CardTitle>分享目录</CardTitle>
-                    <CardDescription>{`${shareDirs().length} 个目录；FTP 根目录下以文件夹名呈现`}</CardDescription>
+                    <CardDescription>{`${shareDirs().length} 个目录；FTP 与 SMB 共用，FTP 根目录下以文件夹名呈现`}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     <View style={{ gap: 8 }}>
@@ -406,7 +463,7 @@ function App() {
                         </Button>
                       </View>
                       <Text style={{ fontSize: 12, color: colors.mutedForeground }}>
-                        加入后，FTP 会同时监听物理网与 ZeroTier 虚拟 IP（需 FTP 服务开启）
+                        加入后，FTP 与 SMB 会同时监听物理网与 ZeroTier 虚拟 IP（分别需对应服务开启）
                       </Text>
                     </View>
                   </CardContent>

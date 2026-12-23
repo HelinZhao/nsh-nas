@@ -6,6 +6,7 @@ mod discovery;
 mod ftp;
 mod netif;
 mod service;
+mod smb;
 mod zt;
 
 use nsh_core::prelude::*;
@@ -53,6 +54,7 @@ pub struct ConfigJs {
     pub username: String,
     pub password: String,
     pub zt_network_id: String,
+    pub smb_enabled: bool,
 }
 
 /// 后台事件（TSX 对象）。
@@ -86,6 +88,14 @@ pub struct ZtStatusJs {
     pub virtual_ip: String,
 }
 
+/// SMB 状态（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct SmbStatusJs {
+    pub admin: bool,
+    pub service_running: bool,
+    pub shares: Vec<String>,
+}
+
 /// NAS 原生服务 API。
 #[module]
 pub struct Nas;
@@ -112,6 +122,7 @@ impl Nas {
             username: c.username,
             password: c.password,
             zt_network_id: c.zt_network_id,
+            smb_enabled: c.smb_enabled,
         }
     }
 
@@ -283,6 +294,41 @@ impl Nas {
             node_id,
             network_id,
             virtual_ip,
+        }
+    }
+
+    /// 开启/关闭 Windows SMB 共享（物理网系统共享 + ZeroTier 虚拟网透明代理）。
+    pub fn set_smb(enabled: bool) -> Result<(), String> {
+        manager().set_smb(enabled)
+    }
+
+    /// 非管理员时：保存 SMB 开启意图并弹 UAC 以管理员身份重启应用，
+    /// 重启后自动恢复 SMB 共享与虚拟网代理。用户取消授权则回滚。
+    pub fn elevate_and_enable_smb() -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        cfg.smb_enabled = true;
+        mgr.set_config(cfg.clone())?;
+        // 先停止本进程的服务，释放 FTP/mDNS/ZeroTier 端口与文件锁，
+        // 让随后以管理员身份启动的新进程能顺利绑定。
+        mgr.shutdown();
+        if let Err(e) = smb::relaunch_as_admin() {
+            // 用户取消 UAC：回滚 SMB 意图并恢复本进程服务。
+            cfg.smb_enabled = false;
+            let _ = mgr.set_config(cfg.clone());
+            let _ = mgr.apply_config(&cfg);
+            return Err(e);
+        }
+        // 新进程已由 Shell 创建，由 TSX 侧调用 Application.quit() 优雅退出旧进程。
+        Ok(())
+    }
+
+    /// Windows SMB 状态（是否管理员、服务是否运行、本应用共享名）。
+    pub fn smb_status() -> SmbStatusJs {
+        SmbStatusJs {
+            admin: smb::is_admin(),
+            service_running: smb::service_running(),
+            shares: smb::our_shares().unwrap_or_default(),
         }
     }
 }

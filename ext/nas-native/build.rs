@@ -15,6 +15,7 @@ fn main() {
             "advapi32",
             "shell32",
             "ole32",
+            "netapi32",
         ] {
             println!("cargo:rustc-link-lib=dylib={lib}");
         }

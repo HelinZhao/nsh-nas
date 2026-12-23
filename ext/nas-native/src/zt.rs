@@ -357,6 +357,149 @@ pub fn start_ftp(net_id: u64, opts: FtpOptions, log: Arc<LogFn>) -> Result<ZtFtp
     Ok(ZtFtpService { stop })
 }
 
+/// 在 ZeroTier 虚拟 IP 的 445 端口上做 TCP 透明代理，把 SMB 流量转发到本机系统 SMB 服务。
+///
+/// Windows 系统 SMB（LanmanServer）是独立系统服务，无法直接加入 libzt 用户态网络；
+/// 这里用 libzt 的 zts_bsd_* socket 接收虚拟网连接，再连本机 127.0.0.1:445 双向转发字节。
+/// SMB 协议本身无需解析，对客户端完全透明。仅物理网系统 SMB 可用时才有意义（需管理员建共享）。
+#[cfg(target_os = "windows")]
+pub fn start_smb_proxy(
+    net_id: u64,
+    local_port: u16,
+    stop: Arc<AtomicBool>,
+    log: Arc<LogFn>,
+) -> Result<ZtFtpService, String> {
+    ensure_node_started()?;
+    let stop_inner = stop.clone();
+    std::thread::Builder::new()
+        .name("nsh-zt-smb-proxy".to_owned())
+        .spawn(move || {
+            // 等待虚拟 IP 分配。
+            let mut ip = String::new();
+            for _ in 0..100 {
+                if stop_inner.load(Ordering::SeqCst) {
+                    return;
+                }
+                if unsafe { zts_net_get_status(net_id) } == ZTS_NETWORK_STATUS_OK {
+                    ip = virtual_ip(net_id);
+                    if !ip.is_empty() {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if ip.is_empty() {
+                log("ZeroTier 尚未获得虚拟 IP，虚拟网 SMB 代理未启动");
+                return;
+            }
+            let fd = unsafe { zts_bsd_socket(ZTS_AF_INET, ZTS_SOCK_STREAM, 0) };
+            if fd < 0 {
+                log(&format!("SMB 代理 zts_bsd_socket 失败: {fd}"));
+                return;
+            }
+            let one: c_int = 1;
+            unsafe {
+                zts_bsd_setsockopt(fd, ZTS_SOL_SOCKET, ZTS_SO_REUSEADDR, &one as *const _ as *const c_void, 4);
+            }
+            let addr = match sockaddr(&ip, 445) {
+                Some(a) => a,
+                None => {
+                    log(&format!("无效的虚拟 IP: {ip}"));
+                    unsafe { zts_bsd_close(fd); }
+                    return;
+                }
+            };
+            let err = unsafe { zts_bsd_bind(fd, &addr, std::mem::size_of::<zts_sockaddr_in>() as u32) };
+            if err != ZTS_ERR_OK || unsafe { zts_bsd_listen(fd, 8) } != ZTS_ERR_OK {
+                log(&format!("虚拟网 SMB 代理绑定失败: {ip}:445 (err={err})"));
+                unsafe { zts_bsd_close(fd); }
+                return;
+            }
+            log(&format!("ZeroTier 虚拟网 SMB 代理监听 {ip}:445 -> 127.0.0.1:{local_port}"));
+            while !stop_inner.load(Ordering::SeqCst) {
+                let mut peer = sockaddr("0.0.0.0", 0).unwrap();
+                let mut len = std::mem::size_of::<zts_sockaddr_in>() as u32;
+                let cfd = unsafe { zts_bsd_accept(fd, &mut peer, &mut len) };
+                if cfd < 0 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                let local = match std::net::TcpStream::connect(("127.0.0.1", local_port)) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        log(&format!("SMB 代理连接本机 {local_port} 失败: {e}"));
+                        unsafe { zts_bsd_close(cfd); }
+                        continue;
+                    }
+                };
+                let zt_a = ZtStream::new(cfd);
+                let zt_b = zt_a.clone();
+                let mut local_r = match local.try_clone() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        log(&format!("SMB 代理克隆本地连接失败: {e}"));
+                        drop(zt_a);
+                        drop(zt_b);
+                        continue;
+                    }
+                };
+                let mut local_w = local;
+                let l = log.clone();
+                std::thread::Builder::new()
+                    .name("nsh-zt-smb-relay".to_owned())
+                    .spawn(move || {
+                        // 两个方向并发转发，任一方向结束就 shutdown 对端写半，让另一方向也退出。
+                        std::thread::scope(|scope| {
+                            let h1 = scope.spawn(move || {
+                                let mut zt_r = zt_a;
+                                let mut buf = [0u8; 64 * 1024];
+                                loop {
+                                    match zt_r.read(&mut buf) {
+                                        Ok(0) => break,
+                                        Ok(n) => {
+                                            if local_w.write_all(&buf[..n]).is_err() {
+                                                break;
+                                            }
+                                        }
+                                        Err(_) => break,
+                                    }
+                                }
+                                let _ = local_w.shutdown(std::net::Shutdown::Write);
+                            });
+                            let h2 = scope.spawn(move || {
+                                let mut zt_w = zt_b;
+                                let mut buf = [0u8; 64 * 1024];
+                                loop {
+                                    match local_r.read(&mut buf) {
+                                        Ok(0) => break,
+                                        Ok(n) => {
+                                            if zt_w.write_all(&buf[..n]).is_err() {
+                                                break;
+                                            }
+                                        }
+                                        Err(_) => break,
+                                    }
+                                }
+                            });
+                            let _ = h1.join();
+                            let _ = h2.join();
+                        });
+                        let _ = l("SMB 代理连接结束");
+                    })
+                    .ok();
+            }
+            unsafe { zts_bsd_close(fd); }
+            log("虚拟网 SMB 代理已停止");
+        })
+        .map_err(|e| format!("启动虚拟网 SMB 代理线程失败: {e}"))?;
+    Ok(ZtFtpService { stop })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn start_smb_proxy(_: u64, _: u16, _: Arc<AtomicBool>, _: Arc<LogFn>) -> Result<ZtFtpService, String> {
+    Err("libzt 仅支持 Windows".into())
+}
+
 #[cfg(not(target_os = "windows"))]
 pub struct ZtFtpService;
 #[cfg(not(target_os = "windows"))]

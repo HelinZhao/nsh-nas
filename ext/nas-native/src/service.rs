@@ -42,6 +42,7 @@ struct Inner {
     config: Config,
     ftp: Option<FtpServer>,
     zt_ftp: Option<ZtFtpService>,
+    zt_smb: Option<ZtFtpService>,
     zt_net_id: Option<u64>,
     discovery: Option<Discovery>,
     disc_tx: std::sync::mpsc::Sender<DiscoveryEvent>,
@@ -57,6 +58,7 @@ impl ServiceManager {
                 config: Config::load(),
                 ftp: None,
                 zt_ftp: None,
+                zt_smb: None,
                 zt_net_id: None,
                 discovery: None,
                 disc_tx,
@@ -141,6 +143,31 @@ impl ServiceManager {
         Ok(())
     }
 
+    /// 按 SMB 开关与 ZeroTier 入网状态同步虚拟网 SMB 代理。
+    fn sync_zt_smb(inner: &mut Inner, tx: &std::sync::mpsc::Sender<AppEvent>) {
+        let should_run = inner.config.smb_enabled && inner.zt_net_id.is_some();
+        if !should_run {
+            if let Some(svc) = inner.zt_smb.take() {
+                svc.stop();
+            }
+            return;
+        }
+        if inner.zt_smb.is_some() {
+            return;
+        }
+        let net_id = inner.zt_net_id.unwrap();
+        let log_tx = tx.clone();
+        let log = move |msg: &str| {
+            let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
+        };
+        match zt::start_smb_proxy(net_id, 445, Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(log)) {
+            Ok(svc) => inner.zt_smb = Some(svc),
+            Err(e) => {
+                let _ = tx.send(AppEvent::Log(format!("虚拟网 SMB 代理启动失败: {e}")));
+            }
+        }
+    }
+
     /// 启动 FTP 服务（物理网 + ZeroTier 虚拟网）。
     pub fn start_ftp(&self) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
@@ -206,10 +233,28 @@ impl ServiceManager {
             }
             let _ = self.tx.send(AppEvent::ZtState(new_id.is_some()));
         }
+        Self::sync_zt_smb(&mut inner, &self.tx);
         let mut cfg = inner.config.clone();
         cfg.zt_network_id = new_id.map(|id| format!("{id:016x}")).unwrap_or_default();
         cfg.save()?;
         inner.config = cfg;
+        Ok(())
+    }
+
+    /// 开启/关闭 Windows SMB 共享，并同步虚拟网 SMB 代理。
+    pub fn set_smb(&self, enabled: bool) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        if enabled {
+            let dirs = inner.config.effective_dirs();
+            crate::smb::apply(&dirs)?;
+        } else {
+            crate::smb::clear()?;
+        }
+        let mut cfg = inner.config.clone();
+        cfg.smb_enabled = enabled;
+        cfg.save()?;
+        inner.config = cfg;
+        Self::sync_zt_smb(&mut inner, &self.tx);
         Ok(())
     }
 
@@ -274,6 +319,22 @@ impl ServiceManager {
         } else if !cfg.mdns_enabled && mdns_on {
             self.stop_mdns();
         }
+        // SMB：按配置恢复（未提权时仅记录提示，不阻断 FTP/mDNS）。
+        if cfg.smb_enabled {
+            let dirs = cfg.effective_dirs();
+            match crate::smb::apply(&dirs) {
+                Ok(names) => {
+                    let _ = self.tx.send(AppEvent::Log(format!("SMB 共享已就绪: {}", names.join(", "))));
+                }
+                Err(e) => {
+                    let _ = self.tx.send(AppEvent::Log(format!("SMB 共享未启用: {e}")));
+                }
+            }
+        }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            Self::sync_zt_smb(&mut inner, &self.tx);
+        }
         Ok(())
     }
 
@@ -292,5 +353,9 @@ impl ServiceManager {
     pub fn shutdown(&self) {
         self.stop_ftp();
         self.stop_mdns();
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(svc) = inner.zt_smb.take() {
+            svc.stop();
+        }
     }
 }

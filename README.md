@@ -10,6 +10,7 @@ Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现，界面
 - **多分享目录**：通过系统文件夹选择器添加多个目录，FTP 根目录下以文件夹名呈现
 - **mDNS 自动发现**：广播 `_nasapp._tcp.local.`，浏览局域网设备并标出本机
 - **ZeroTier 虚拟网（M5）**：内置 libzt 用户态栈，输入 16 位网络 ID 加入 ZeroTier 网络；FTP 同时监听物理网与虚拟 IP，实现双网访问
+- **Windows SMB 共享（M6）**：通过 netapi32 把分享目录发布为系统文件共享；SMB 同时支持物理网与 ZeroTier 虚拟网——虚拟网侧在 libzt 虚拟 IP:445 上做 TCP 透明代理转发到本机系统 SMB。非管理员运行时点开启会弹确认框，确认后通过 UAC 以管理员身份重启应用并自动开启 SMB（Windows 无法原地提权）；安卓端虚拟网 SMB 需 Root 另议
 - **主题切换**：跟随系统 / 浅色 / 深色，偏好持久化
 - **运行日志**：服务状态与错误实时显示
 
@@ -37,6 +38,7 @@ ext/nas-native/          Rust nshm 模块（nas-native）
   src/config.rs          配置持久化（%APPDATA%\NSH-NAS\config.json）
   src/ftp.rs             轻量 FTP 服务端（多目录映射，FtpNet 抽象）
   src/zt.rs              libzt FFI 与虚拟网 FTP（复用 FTP 命令逻辑）
+  src/smb.rs             Windows 系统 SMB 共享管理（netapi32 FFI）
   src/discovery.rs       mDNS 注册与浏览
   src/netif.rs           网卡枚举
   src/service.rs         服务编排与事件汇聚
@@ -54,7 +56,7 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 ## 配置
 
 配置保存在 `%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`：
-`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`。
+`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`。
 
 外观偏好（跟随系统 / 浅色 / 深色）单独存在应用 Storage 的 `appearance` 键。
 
