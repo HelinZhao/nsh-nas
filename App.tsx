@@ -8,6 +8,7 @@ import {
   View,
   Scroll,
 } from "nsh";
+import { addTranslations } from "nsh/i18n";
 import { Button } from "shadcn-nsh/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "shadcn-nsh/card";
 import { Badge } from "shadcn-nsh/badge";
@@ -21,6 +22,12 @@ import { Nas, type ConfigJs, type EventJs, type IfaceJs } from "nas-native";
 type Appearance = "system" | "light" | "dark";
 
 const APPEARANCE_KEY = "appearance";
+
+// 补齐 shadcn-nsh PasswordInput 用的显隐文案（中英文）。
+addTranslations({
+  "zh-CN": { "ui.passwordInput.show": "显示密码", "ui.passwordInput.hide": "隐藏密码" },
+  "en-US": { "ui.passwordInput.show": "Show password", "ui.passwordInput.hide": "Hide password" },
+});
 
 interface Device {
   name: string;
@@ -191,33 +198,40 @@ function App() {
       <View
         style={{
           flexDirection: "row",
+          flexWrap: "wrap",
           alignItems: "center",
-          gap: 12,
+          justifyContent: "space-between",
+          rowGap: 10,
+          columnGap: 12,
           paddingHorizontal: 24,
           paddingVertical: 16,
           borderBottomWidth: 1,
           borderBottomColor: colors.border,
         }}
       >
-        <Text style={{ fontSize: 22, fontWeight: "700", color: colors.foreground }}>
-          NSH NAS
-        </Text>
-        <Badge variant={ftpOn() ? "default" : "outline"}>FTP</Badge>
-        <Badge variant={mdnsOn() ? "default" : "outline"}>mDNS</Badge>
-        <View style={{ flex: 1 }} />
-        <Text style={{ fontSize: 13, color: colors.mutedForeground }}>
-          {`本机 IP: ${primaryIp()}`}
-        </Text>
-        <View style={{ flexDirection: "row", gap: 4, padding: 4, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
-          {themeModes.map((m) => (
-            <Button
-              size="sm"
-              variant={appearance() === m.id ? "default" : "ghost"}
-              onPress={() => setAppearance(m.id)}
-            >
-              {m.label}
-            </Button>
-          ))}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <Text style={{ fontSize: 22, fontWeight: "700", color: colors.foreground }}>
+            NSH NAS
+          </Text>
+          <Badge variant={ftpOn() ? "default" : "outline"}>FTP</Badge>
+          <Badge variant={mdnsOn() ? "default" : "outline"}>mDNS</Badge>
+        </View>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+          <Text style={{ fontSize: 13, color: colors.mutedForeground }}>
+            {`本机 IP: ${primaryIp()}`}
+          </Text>
+          <View style={{ flexDirection: "row", gap: 4, padding: 4, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
+            {themeModes.map((m) => (
+              <Button
+                testID={`appearance-${m.id}`}
+                size="sm"
+                variant={appearance() === m.id ? "default" : "ghost"}
+                onPress={() => setAppearance(m.id)}
+              >
+                {m.label}
+              </Button>
+            ))}
+          </View>
         </View>
       </View>
 

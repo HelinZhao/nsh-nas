@@ -1,79 +1,53 @@
 # NSH NAS
 
-An app written in Rust: its UI is `src/lib.rs`, and `nsh.json` names the root component (`"root": "App"`).
+Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现，界面用 shadcn-nsh 组件，支持浅色 / 深色 / 跟随系统主题。
+
+采用 **mixed 模式**：TSX 负责界面（`App.tsx`），Rust 负责系统服务（`ext/nas-native/`，作为本地 nshm 模块导出给 TSX）。
+
+## 功能
+
+- **FTP 服务**：被动模式（PASV/EPSV）、目录浏览、上传下载删除、访问密码认证、防目录穿越
+- **多分享目录**：通过系统文件夹选择器添加多个目录，FTP 根目录下以文件夹名呈现
+- **mDNS 自动发现**：广播 `_nasapp._tcp.local.`，浏览局域网设备并标出本机
+- **主题切换**：跟随系统 / 浅色 / 深色，偏好持久化
+- **运行日志**：服务状态与错误实时显示
+
+## 开发
 
 ```sh
-nsh run                      # this machine's backend; --target ios, android, web, macos, linux or windows
-nsh check                    # cargo check of the crate, then type checks App.test.tsx
-nsh test                     # cargo test, then App.test.tsx: the root tested from TypeScript, headless; --target to run it on a platform
-nsh test nsh.json --trace    # headless: what the root mounts, and the time of each commit
-nsh package --target web     # or ios, android, macos, linux, windows
+nsh check                    # Rust cargo check + TSX 类型检查
+nsh build                    # 打包 TSX，检查警告
+nsh test                     # Rust 单元测试 + App.test.tsx 无界面测试
+nsh run                      # 运行（Rust 改动会重启；TSX 热更新）
+nsh package --target windows # 打包 Windows 应用
 ```
 
-`nsh run` and `nsh package` mount the root on every platform, the browser included, without QuickJS: the app is Rust
-and native code from start to end (in the browser, with NSH's page script). Rust edits rebuild and restart the app.
+首次拉取 `shadcn-nsh` 依赖或打包需要网络；本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io。构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
 
-```sh
-cargo run
+## 结构
+
+```
+App.tsx                  TSX 界面（shadcn-nsh 组件 + 主题切换）
+App.test.tsx             无界面测试
+theme.json               shadcn-nsh 主题令牌（明暗两套）
+nsh.json                 应用清单：appearance=system、theme、依赖
+ext/nas-native/          Rust nshm 模块（nas-native）
+  src/lib.rs             #[module] Nas：暴露给 TSX 的 API
+  src/config.rs          配置持久化（%APPDATA%\NSH-NAS\config.json）
+  src/ftp.rs             轻量 FTP 服务端（多目录映射）
+  src/discovery.rs       mDNS 注册与浏览
+  src/netif.rs           网卡枚举
+  src/service.rs         服务编排与事件汇聚
 ```
 
-This starts the root directly on the machine's native desktop backend: GTK 4 on Linux, AppKit on macOS, Win32 on
-Windows. Install the backend's development libraries before building.
+## 配置
 
-The `nsh` commands build the app's runners from the NSH crates `Cargo.toml` depends on: crates.io's at the version of
-the `nsh` you run (keep the `nsh-*` dependencies at that version when you upgrade `nsh`), or an NSH checkout's by path.
+配置保存在 `%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`：
+`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`。
 
-## A title bar of your own
+外观偏好（跟随系统 / 浅色 / 深色）单独存在应用 Storage 的 `appearance` 键。
 
-The window keeps the system's title bar. To draw your own in its place (the window's background up to its top edge,
-your controls beside the window's), hide the system's and lay out a `title_bar()` row at the top: it moves the window
-and keeps its content clear of the window controls where it meets them, so a bar over each pane of a split view only
-steps aside on the pane at the window's edge.
+## 打包产物
 
-```rust
-use nsh_base::title_bar;
-use nsh_core::{desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes}, prelude::*};
-
-app_window()
-    .id("main")
-    .attributes(WindowAttributes {
-        title_bar: Some(TitleBarOptions { style: TitleBarStyle::Hidden, ..Default::default() }),
-        ..Default::default()
-    })
-    .content(|| {
-        view().flex_1().child(
-            title_bar().h(px(44.0)).child(view().px_3().child(text("NSH NAS"))),
-        )
-    })
-```
-
-Its own padding goes on a view inside it; see [TitleBar](https://nsh.dev/elements/title-bar).
-
-## Adding a TSX entry
-
-TSX screens can use the Rust components and modules, with hot reloading for the TSX. The crate's set,
-`#[native_module("nsh-nas/native")]` in `src/lib.rs`, already exports `App`. Add an `App.tsx`:
-
-```tsx
-import { mount } from "nsh";
-import { App } from "nsh-nas/native";
-
-mount(App);
-```
-
-then run it with `nsh run App.tsx` (`tsconfig.json` is there for it and the test): a named TSX entry
-runs on QuickJS, while `nsh run` alone keeps running the Rust root. The first `nsh build App.tsx` writes the TypeScript
-declarations of `nsh-nas/native` into `.nsh/types`. Register more with `registry.register::<…>()` (components),
-`registry.module::<…>()` and `registry.class::<…>()`.
-
-NSH-generated files stay in `.nsh/`: runner sources in `.nsh/rust/` and default packages in `.nsh/out/`.
-Cargo keeps its normal `target/` directory and respects your existing `CARGO_TARGET_DIR`.
-
-We recommend building with [huacnlee/cargo](https://github.com/huacnlee/cargo), the Cargo NSH is developed with: a
-drop-in fork that builds each dependency once for all your projects and Git worktrees and keeps its build directory
-under a size limit on its own, with nothing to configure. It builds under `~/.cargo/targets/` and still puts the
-binaries in `target/`; it replaces `~/.cargo/bin/cargo`, and its README says how to put rustup's back.
-
-```sh
-curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm https://huacnlee.github.io/cargo/install.ps1 | iex
-```
+`nsh package --target windows` 生成 `.nsh/out/NSH NAS/NSH NAS.exe` 及 `.nsh/out/NSH NAS.zip`。
+生成安装包（setup.exe）需要安装 Inno Setup 6，然后重新打包或直接对 `.nsh/out/NSH NAS.iss` 运行 `ISCC.exe`。
