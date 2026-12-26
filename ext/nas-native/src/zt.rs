@@ -426,29 +426,17 @@ pub fn start_smb_proxy(
                 return;
             }
             log(&format!("ZeroTier 虚拟网 SMB 代理监听 {ip}:445 -> 127.0.0.1:{local_port}"));
-            while !stop_inner.load(Ordering::SeqCst) {
+            crate::smb_proxy::serve_connections(stop_inner.clone(), log.clone(), local_port, || {
                 let mut peer = sockaddr("0.0.0.0", 0).unwrap();
                 let mut len = std::mem::size_of::<zts_sockaddr_in>() as u32;
                 let cfd = unsafe { zts_bsd_accept(fd, &mut peer, &mut len) };
                 if cfd < 0 {
                     std::thread::sleep(Duration::from_millis(100));
-                    continue;
+                    return None;
                 }
-                let local = match std::net::TcpStream::connect(("127.0.0.1", local_port)) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log(&format!("SMB 代理连接本机 {local_port} 失败: {e}"));
-                        unsafe { zts_bsd_close(cfd); }
-                        continue;
-                    }
-                };
-                let zt_a = ZtStream::new(cfd);
-                if let Err(e) = crate::smb_proxy::spawn_relay(zt_a, local, log.clone()) {
-                    log(&format!("启动 SMB 代理连接线程失败: {e}"));
-                }
-            }
+                Some(ZtStream::new(cfd))
+            });
             unsafe { zts_bsd_close(fd); }
-            log("虚拟网 SMB 代理已停止");
         })
         .map_err(|e| format!("启动虚拟网 SMB 代理线程失败: {e}"))?;
     Ok(ZtFtpService { stop })

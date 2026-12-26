@@ -7,6 +7,7 @@
 use crate::ftp::LogFn;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -65,6 +66,39 @@ pub fn spawn_relay<Z: ProxyStream>(
             relay_bidirectional(zt_stream, zt_other, local_reader, local_writer);
             let _ = log("SMB 代理连接结束");
         })
+}
+
+/// 接受平台提供的 ZeroTier 流，连接到本机 SMB 端口并为每个连接启动双向转发。
+///
+/// `accept` 返回 `None` 表示当前没有可接受的连接（平台适配器负责短暂让出 CPU）；
+/// 返回的流可以是 Windows `ZtStream`，也可以是后续 Linux/Android 的 libzt 流。
+/// 该函数在 `stop` 被置位后返回，监听 socket 的关闭由平台适配器负责。
+pub fn serve_connections<Z, F>(
+    stop: Arc<AtomicBool>,
+    log: Arc<LogFn>,
+    local_port: u16,
+    mut accept: F,
+) where
+    Z: ProxyStream,
+    F: FnMut() -> Option<Z>,
+{
+    while !stop.load(Ordering::SeqCst) {
+        let Some(zt_stream) = accept() else {
+            continue;
+        };
+        match TcpStream::connect(("127.0.0.1", local_port)) {
+            Ok(local) => {
+                if let Err(e) = spawn_relay(zt_stream, local, log.clone()) {
+                    let _ = log(&format!("启动 SMB 代理连接线程失败: {e}"));
+                }
+            }
+            Err(e) => {
+                let _ = log(&format!("SMB 代理连接本机 {local_port} 失败: {e}"));
+                drop(zt_stream);
+            }
+        }
+    }
+    let _ = log("虚拟网 SMB 代理已停止");
 }
 
 #[cfg(test)]
@@ -133,6 +167,49 @@ mod tests {
         assert_eq!(response, b"pong:ping");
 
         relay.join().unwrap();
+        local_server.join().unwrap();
+    }
+
+    #[test]
+    fn accept_loop_connects_to_local_port_and_stops() {
+        let local_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let local_port = local_listener.local_addr().unwrap().port();
+        let local_server = std::thread::spawn(move || {
+            let (mut socket, _) = local_listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request = [0u8; 4];
+            socket.read_exact(&mut request).unwrap();
+            assert_eq!(&request, b"ping");
+            socket.write_all(b"pong").unwrap();
+            socket.flush().unwrap();
+        });
+
+        let zt_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let zt_addr = zt_listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(zt_addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let (server_side, _) = zt_listener.accept().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_for_accept = stop.clone();
+        let mut served = false;
+        let mut pending = Some(server_side);
+        let accept = move || {
+            if served {
+                return None;
+            }
+            served = true;
+            stop_for_accept.store(true, Ordering::SeqCst);
+            pending.take().map(|stream| SharedTcp(Arc::new(stream)))
+        };
+        let serve = std::thread::spawn(move || {
+            serve_connections(stop, Arc::new(|_| {}), local_port, accept);
+        });
+
+        client.write_all(b"ping").unwrap();
+        let mut response = [0u8; 4];
+        client.read_exact(&mut response).unwrap();
+        assert_eq!(&response, b"pong");
+        serve.join().unwrap();
         local_server.join().unwrap();
     }
 }

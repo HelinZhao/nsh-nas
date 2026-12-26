@@ -133,7 +133,7 @@ mod imp {
             level: u32,
             bufptr: *mut *mut u8,
         ) -> u32;
-        fn NetApiBufferFree(buffer: *mut c_void) -> u32;
+        fn NetApiBufferFree(buffer: *const c_void) -> u32;
     }
 
     #[link(name = "advapi32")]
@@ -190,7 +190,7 @@ mod imp {
         let code = unsafe { NetUserGetInfo(null(), name.as_ptr(), 1, &mut buffer) };
         if !buffer.is_null() {
             unsafe {
-                NetApiBufferFree(buffer as *mut c_void);
+                NetApiBufferFree(buffer as *const c_void);
             }
         }
         if code == NERR_SUCCESS {
