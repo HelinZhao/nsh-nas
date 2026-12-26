@@ -13,6 +13,7 @@ Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现。界面
 - **mDNS 自动发现**：广播 `_nasapp._tcp.local.`，浏览局域网设备并标出本机
 - **ZeroTier 虚拟网（M5）**：内置 libzt 用户态栈，输入 16 位网络 ID 加入 ZeroTier 网络；FTP 同时监听物理网与虚拟 IP，实现双网访问
 - **Windows SMB 共享（M6）**：通过 netapi32 把分享目录发布为系统文件共享；SMB 同时支持物理网与 ZeroTier 虚拟网——虚拟网侧在 libzt 虚拟 IP:445 上做 TCP 透明代理转发到本机系统 SMB。非管理员运行时点开启会弹确认框，确认后通过 UAC 以管理员身份重启应用并自动开启 SMB（Windows 无法原地提权）；安卓端虚拟网 SMB 需 Root 另议
+- **SMB 临时专用账号**：SMB 开启后可在“安全”页创建每次随机命名的本地临时账号，随机 20 位密码只保存在进程内存中，并通过 `icacls` 仅授予分享目录 Modify 权限（不加入管理员组）；界面展示用户名、密码及 SMB 连接地址。关闭 SMB/退出应用/下次启动时自动撤销目录权限并删除账号；异常强退遗留的账号与授权会在下次管理员启动时回收
 - **局域网发现刷新**：mDNS 持续浏览并实时接收设备事件；应用每 10 秒主动重新查询一次，也可点击右上角“刷新局域网”立即查询
 - **后台任务模式**：关闭主窗口后隐藏到系统托盘，FTP、mDNS、ZeroTier 与 SMB 服务继续运行；单击托盘图标或从托盘菜单恢复主窗口，托盘菜单可退出应用
 - **开机自启**：设置页可切换 Windows 登录后的自动启动；使用 NSH 的系统启动项接口，状态以 Windows 实际设置为准
@@ -49,6 +50,7 @@ ext/nas-native/          Rust nshm 模块（nas-native）
   src/ftps.rs            自签证书生成、SAN/IP 变更换证、SHA-256 指纹与 rustls 配置
   src/zt.rs              libzt FFI 与虚拟网 FTP（复用 FTP 命令逻辑）
   src/smb.rs             Windows 系统 SMB 共享管理（netapi32 FFI）
+  src/smb_account.rs     SMB 临时账号、随机凭据、ACL 授权与自动清理
   src/discovery.rs       mDNS 注册与浏览
   src/netif.rs           网卡枚举
   src/service.rs         服务编排与事件汇聚
@@ -66,7 +68,7 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 ## 配置
 
 配置保存在 `%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`：
-`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`、`ftps_enabled`。
+`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`、`ftps_enabled`、`smb_temp_account`。
 
 外观偏好（跟随系统 / 浅色 / 深色）单独存在应用 Storage 的 `appearance` 键。
 

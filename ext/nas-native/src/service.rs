@@ -251,14 +251,33 @@ impl ServiceManager {
     /// 开启/关闭 Windows SMB 共享，并同步虚拟网 SMB 代理。
     pub fn set_smb(&self, enabled: bool) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
-        if enabled {
-            let dirs = inner.config.effective_dirs();
-            crate::smb::apply(&dirs)?;
-        } else {
-            crate::smb::clear()?;
-        }
         let mut cfg = inner.config.clone();
-        cfg.smb_enabled = enabled;
+        if enabled {
+            let dirs = cfg.effective_dirs();
+            crate::smb::apply(&dirs)?;
+            if cfg.smb_temp_account {
+                if let Err(e) = crate::smb_account::activate(&dirs) {
+                    // 账号/授权失败时不留下没有专用凭据的共享半成品。
+                    let _ = crate::smb::clear();
+                    let _ = crate::smb_account::cleanup();
+                    return Err(format!("SMB 临时账号设置失败: {e}"));
+                }
+            }
+            cfg.smb_enabled = true;
+        } else {
+            let mut errors = Vec::new();
+            if let Err(e) = crate::smb::clear() {
+                errors.push(e);
+            }
+            if let Err(e) = crate::smb_account::cleanup() {
+                errors.push(format!("清理 SMB 临时账号失败: {e}"));
+            }
+            if !errors.is_empty() {
+                return Err(errors.join("; "));
+            }
+            cfg.smb_enabled = false;
+            cfg.smb_temp_account = false;
+        }
         cfg.save()?;
         inner.config = cfg;
         Self::sync_zt_smb(&mut inner, &self.tx);
@@ -341,11 +360,36 @@ impl ServiceManager {
             match crate::smb::apply(&dirs) {
                 Ok(names) => {
                     let _ = self.tx.send(AppEvent::Log(format!("SMB 共享已就绪: {}", names.join(", "))));
+                    if cfg.smb_temp_account {
+                        match crate::smb_account::activate(&dirs) {
+                            Ok(credentials) => {
+                                let _ = self.tx.send(AppEvent::Log(format!(
+                                    "SMB 临时专用账号已启用: {}",
+                                    credentials.username
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = crate::smb_account::cleanup();
+                                let _ = self.tx.send(AppEvent::Log(format!(
+                                    "SMB 临时账号未启用: {e}"
+                                )));
+                            }
+                        }
+                    } else if let Err(e) = crate::smb_account::cleanup() {
+                        let _ = self.tx.send(AppEvent::Log(format!(
+                            "清理旧 SMB 临时账号失败: {e}"
+                        )));
+                    }
                 }
                 Err(e) => {
+                    let _ = crate::smb_account::cleanup();
                     let _ = self.tx.send(AppEvent::Log(format!("SMB 共享未启用: {e}")));
                 }
             }
+        } else if let Err(e) = crate::smb_account::cleanup() {
+            let _ = self.tx.send(AppEvent::Log(format!(
+                "清理旧 SMB 临时账号失败: {e}"
+            )));
         }
         {
             let mut inner = self.inner.lock().unwrap();

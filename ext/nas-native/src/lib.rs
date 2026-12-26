@@ -9,6 +9,7 @@ mod netif;
 mod service;
 mod shell;
 mod smb;
+mod smb_account;
 mod zt;
 
 use nsh_core::prelude::*;
@@ -59,6 +60,7 @@ pub struct ConfigJs {
     pub smb_enabled: bool,
     pub background_mode: bool,
     pub ftps_enabled: bool,
+    pub smb_temp_account: bool,
 }
 
 /// 后台事件（TSX 对象）。
@@ -98,6 +100,10 @@ pub struct SmbStatusJs {
     pub admin: bool,
     pub service_running: bool,
     pub shares: Vec<String>,
+    pub temp_account_enabled: bool,
+    pub temp_account_active: bool,
+    pub temp_account_username: String,
+    pub temp_account_password: String,
 }
 
 /// FTPS 证书与启用状态（TSX 对象）。
@@ -137,6 +143,7 @@ impl Nas {
             smb_enabled: c.smb_enabled,
             background_mode: c.background_mode,
             ftps_enabled: c.ftps_enabled,
+            smb_temp_account: c.smb_temp_account,
         }
     }
 
@@ -355,6 +362,41 @@ impl Nas {
         manager().set_smb(enabled)
     }
 
+    /// 开启/关闭本次会话的 SMB 临时专用账号（需管理员权限，且 SMB 已开启）。
+    pub fn set_smb_temp_account(enabled: bool) -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        if enabled {
+            if !cfg.smb_enabled {
+                return Err("请先开启 SMB 文件共享，再启用临时专用账号".to_owned());
+            }
+            let dirs = cfg.effective_dirs();
+            crate::smb_account::activate(&dirs)?;
+            cfg.smb_temp_account = true;
+        } else {
+            crate::smb_account::cleanup()?;
+            cfg.smb_temp_account = false;
+        }
+        mgr.set_config(cfg)
+    }
+
+    /// 应用退出时清理 SMB 临时账号并撤销其目录权限；成功后关闭临时账号开关。
+    pub fn cleanup_smb_account_on_quit() {
+        let mgr = manager();
+        match crate::smb_account::cleanup() {
+            Ok(_) => {
+                let mut cfg = mgr.config();
+                if cfg.smb_temp_account {
+                    cfg.smb_temp_account = false;
+                    if let Err(e) = mgr.set_config(cfg) {
+                        log::warn!("退出时保存 SMB 临时账号关闭状态失败: {e}");
+                    }
+                }
+            }
+            Err(e) => log::warn!("退出时清理 SMB 临时账号失败: {e}"),
+        }
+    }
+
     /// 非管理员时：保存 SMB 开启意图并弹 UAC 以管理员身份重启应用，
     /// 重启后自动恢复 SMB 共享与虚拟网代理。用户取消授权则回滚。
     pub fn elevate_and_enable_smb() -> Result<(), String> {
@@ -378,10 +420,22 @@ impl Nas {
 
     /// Windows SMB 状态（是否管理员、服务是否运行、本应用共享名）。
     pub fn smb_status() -> SmbStatusJs {
+        let cfg = manager().config();
+        let credentials = crate::smb_account::active();
         SmbStatusJs {
             admin: smb::is_admin(),
             service_running: smb::service_running(),
             shares: smb::our_shares().unwrap_or_default(),
+            temp_account_enabled: cfg.smb_temp_account,
+            temp_account_active: credentials.is_some(),
+            temp_account_username: credentials
+                .as_ref()
+                .map(|c| c.username.clone())
+                .unwrap_or_default(),
+            temp_account_password: credentials
+                .as_ref()
+                .map(|c| c.password.clone())
+                .unwrap_or_default(),
         }
     }
 }

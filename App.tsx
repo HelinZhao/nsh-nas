@@ -140,6 +140,7 @@ function App() {
   const ztStatus = signal<ZtStatusJs>(Nas.ztStatus());
   const smbStatus = signal<SmbStatusJs>(Nas.smbStatus());
   const smbOn = signal(cfg().smbEnabled);
+  const smbTempOn = signal(cfg().smbTempAccount);
   const ftpsOn = signal(cfg().ftpsEnabled);
   const ftpsInfo = signal<FtpsInfoJs>(Nas.ftpsInfo());
   const backgroundMode = signal(cfg().backgroundMode);
@@ -192,6 +193,10 @@ function App() {
 
   // 再次启动应用时由系统转发 reopen；后台隐藏或已关闭主窗口时重新显示。
   Application.on("reopen", showMainWindow);
+  // 退出时回收本次会话的 SMB 临时账号与目录授权；强退后的残留由下次启动清理。
+  Application.on("quit", () => {
+    Nas.cleanupSmbAccountOnQuit();
+  });
 
   // 后台任务模式：显示托盘入口，关闭主窗口只隐藏而不停止共享服务。
   effect(() => {
@@ -500,9 +505,44 @@ function App() {
       Nas.setSmb(checked);
       smbOn.set(checked);
       smbStatus.set(Nas.smbStatus());
+      smbTempOn.set(Nas.config().smbTempAccount);
       logs.update((l) => [...l, checked ? "SMB 共享已开启" : "SMB 共享已关闭"].slice(-100));
     } catch (e) {
       logs.update((l) => [...l, `SMB 操作失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const toggleSmbTempAccount = (checked: boolean) => {
+    try {
+      Nas.setSmbTempAccount(checked);
+      smbTempOn.set(checked);
+      smbStatus.set(Nas.smbStatus());
+      logs.update((l) =>
+        [
+          ...l,
+          checked
+            ? "SMB 临时专用账号已启用，退出应用时自动清理"
+            : "SMB 临时专用账号已清理",
+        ].slice(-100),
+      );
+    } catch (e) {
+      try {
+        smbTempOn.set(Nas.config().smbTempAccount);
+        smbStatus.set(Nas.smbStatus());
+      } catch {
+        // 保留当前显示，具体错误写入运行日志。
+      }
+      logs.update((l) => [...l, `SMB 临时账号操作失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const copySmbCredential = async (value: string, label: string) => {
+    try {
+      const result = await Clipboard.writeText(value);
+      if (result === "failed") throw new Error("系统剪贴板拒绝写入");
+      logs.update((l) => [...l, `已复制 SMB 临时账号${label}`].slice(-100));
+    } catch (e) {
+      logs.update((l) => [...l, `复制 SMB 临时账号${label}失败: ${String(e)}`].slice(-100));
     }
   };
 
@@ -937,18 +977,73 @@ function App() {
 
           <View style={{ flex: 1, minWidth: 300 }}>
             <Card class="flex-1">
-              <SectionTitle title="SMB 权限" subtitle="由 Windows 账号与 NTFS 权限控制" />
+              <SectionTitle title="SMB 权限" subtitle="Windows 账号与临时专用账号" />
               <View class="gap-2.5 rounded-xl border border-border bg-secondary/35 px-3 py-3">
                 <Text class="text-xs leading-5 text-muted-foreground">
-                  此处的账号密码仅用于 FTP。SMB 不使用应用内密码，需要 Windows 账号登录，并由分享目录的 NTFS 权限决定读写。
+                  默认使用 Windows 账号与 NTFS 权限；也可为本次会话创建临时专用账号，只授予分享目录的修改权限，不加入管理员组。
                 </Text>
                 <View class="flex-row flex-wrap gap-2">
                   <Tag label={smbOn() ? "SMB 已开启" : "SMB 未开启"} tone={smbOn() ? "ok" : "neutral"} />
                   <Tag label={smbStatus().admin ? "管理员" : "普通权限"} tone={smbStatus().admin ? "info" : "warn"} />
+                  <If when={smbTempOn() && smbStatus().tempAccountActive}>
+                    <Tag label="临时账号生效中" tone="info" />
+                  </If>
                 </View>
               </View>
+              <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
+                <ToggleRow
+                  title="临时专用账号"
+                  description={
+                    !smbOn()
+                      ? "先开启 SMB 文件共享后再启用。"
+                      : !smbStatus().admin
+                        ? "需要以管理员身份运行；当前账号无法创建或清理专用账号。"
+                        : smbTempOn() && !smbStatus().tempAccountActive
+                          ? "临时账号未激活；请查看运行日志或以管理员身份重新开启 SMB。"
+                          : smbTempOn()
+                            ? "仅能访问已授权分享目录；关闭 SMB、退出或下次启动时自动删除。"
+                            : "为本次会话创建随机密码的专用账号，仅授予分享目录修改权限。"
+                  }
+                  checked={smbTempOn()}
+                  disabled={!smbOn() || !smbStatus().admin}
+                  onChange={toggleSmbTempAccount}
+                  testID="smb-temp-account-toggle"
+                />
+              </View>
+              <If when={smbTempOn() && smbStatus().tempAccountActive}>
+                <View class="gap-2 rounded-xl border border-info/30 bg-info/10 px-3 py-2.5">
+                  <Text class="text-xs font-medium text-info">本次会话的 SMB 临时凭据</Text>
+                  <View class="gap-1.5">
+                    <KeyValue label="用户名" value={smbStatus().tempAccountUsername} mono />
+                    <KeyValue label="密码" value={smbStatus().tempAccountPassword} mono />
+                    <KeyValue
+                      label="连接地址"
+                      value={
+                        smbStatus().shares.length > 0
+                          ? `\\\\${primaryIp()}\\${smbStatus().shares[0]}`
+                          : "等待 SMB 共享"
+                      }
+                      mono={smbStatus().shares.length > 0}
+                    />
+                  </View>
+                  <View class="flex-row flex-wrap gap-2">
+                    <ActionButton
+                      label="复制用户名"
+                      small
+                      testID="copy-smb-username"
+                      onPress={() => void copySmbCredential(smbStatus().tempAccountUsername, "用户名")}
+                    />
+                    <ActionButton
+                      label="复制密码"
+                      small
+                      testID="copy-smb-password"
+                      onPress={() => void copySmbCredential(smbStatus().tempAccountPassword, "密码")}
+                    />
+                  </View>
+                </View>
+              </If>
               <Text class="text-[11px] leading-5 text-muted-foreground">
-                如在其他电脑访问 SMB 提示权限不足，请在 Windows 凭据中使用这台电脑上的账户，而不是这里的 FTP 密码。
+                关闭 SMB、退出应用或下次启动时会自动删除账号并撤销专用目录权限；异常强退的残留会在下次管理员启动时回收。应用不会把临时密码写入磁盘。
               </Text>
             </Card>
           </View>

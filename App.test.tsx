@@ -161,3 +161,12 @@ test("FTPS toggle shows a certificate fingerprint and restores plain FTP", async
   await app.waitUntil(() => app.texts().includes("未启用"));
   expect(app.layout("id:ftps-fingerprint")).toBeNull();
 });
+
+test("SMB temporary account explains its prerequisite while SMB is off", async () => {
+  const app = await open("./App.tsx", { locale: "zh-CN", platform: "windows" });
+  await app.press("role:button[安全]");
+  expect(app.texts()).toContain("临时专用账号");
+  expect(app.texts()).toContain("先开启 SMB 文件共享后再启用。");
+  expect(app.layout("id:smb-temp-account-toggle")).not.toBeNull();
+  expect(app.texts()).not.toContain("本次会话的 SMB 临时凭据");
+});

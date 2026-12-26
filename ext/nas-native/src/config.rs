@@ -68,6 +68,9 @@ pub struct Config {
     /// 显式 FTPS（AUTH TLS）：同端口强制加密 FTP 控制与数据通道。
     #[serde(default)]
     pub ftps_enabled: bool,
+    /// SMB 开启时同时创建仅限分享目录的 Windows 临时专用账号。
+    #[serde(default)]
+    pub smb_temp_account: bool,
 }
 
 impl Default for Config {
@@ -87,6 +90,7 @@ impl Default for Config {
             smb_enabled: false,
             background_mode: false,
             ftps_enabled: false,
+            smb_temp_account: false,
         }
     }
 }
