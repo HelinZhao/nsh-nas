@@ -51,6 +51,7 @@ ext/nas-native/          Rust nshm 模块（nas-native）
   src/zt.rs              libzt FFI 与虚拟网 FTP（复用 FTP 命令逻辑）
   src/smb.rs             Windows 系统 SMB 共享管理（netapi32 FFI）
   src/smb_account.rs     SMB 临时账号、随机凭据、ACL 授权与自动清理
+  src/smb_proxy.rs       平台无关的 SMB TCP 透明代理（双向转发 + 半关闭传播）
   src/discovery.rs       mDNS 注册与浏览
   src/netif.rs           网卡枚举
   src/service.rs         服务编排与事件汇聚

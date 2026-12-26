@@ -10,6 +10,7 @@ mod service;
 mod shell;
 mod smb;
 mod smb_account;
+mod smb_proxy;
 mod zt;
 
 use nsh_core::prelude::*;

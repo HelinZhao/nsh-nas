@@ -19,6 +19,7 @@ const ZTS_AF_INET: c_int = 0x0002;
 const ZTS_SOCK_STREAM: c_int = 0x0001;
 const ZTS_SOL_SOCKET: c_int = 0x0fff;
 const ZTS_SO_REUSEADDR: c_int = 0x0004;
+const ZTS_SHUT_WR: c_int = 0x1;
 const ZTS_IP_MAX_STR_LEN: c_uint = 46;
 const ZTS_NETWORK_STATUS_OK: c_int = 1;
 
@@ -55,6 +56,7 @@ unsafe extern "C" {
     fn zts_bsd_getsockname(fd: c_int, addr: *mut zts_sockaddr_in, addrlen: *mut u32) -> c_int;
     fn zts_bsd_recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
     fn zts_bsd_send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
+    fn zts_bsd_shutdown(fd: c_int, how: c_int) -> c_int;
     fn zts_bsd_close(fd: c_int) -> c_int;
 }
 
@@ -178,6 +180,15 @@ impl Write for ZtStream {
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl crate::smb_proxy::ProxyStream for ZtStream {
+    fn shutdown_write(&mut self) {
+        unsafe {
+            zts_bsd_shutdown(self.0, ZTS_SHUT_WR);
+        }
     }
 }
 
@@ -432,60 +443,9 @@ pub fn start_smb_proxy(
                     }
                 };
                 let zt_a = ZtStream::new(cfd);
-                let zt_b = zt_a.clone();
-                let mut local_r = match local.try_clone() {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log(&format!("SMB 代理克隆本地连接失败: {e}"));
-                        drop(zt_a);
-                        drop(zt_b);
-                        continue;
-                    }
-                };
-                let mut local_w = local;
-                let l = log.clone();
-                std::thread::Builder::new()
-                    .name("nsh-zt-smb-relay".to_owned())
-                    .spawn(move || {
-                        // 两个方向并发转发，任一方向结束就 shutdown 对端写半，让另一方向也退出。
-                        std::thread::scope(|scope| {
-                            let h1 = scope.spawn(move || {
-                                let mut zt_r = zt_a;
-                                let mut buf = [0u8; 64 * 1024];
-                                loop {
-                                    match zt_r.read(&mut buf) {
-                                        Ok(0) => break,
-                                        Ok(n) => {
-                                            if local_w.write_all(&buf[..n]).is_err() {
-                                                break;
-                                            }
-                                        }
-                                        Err(_) => break,
-                                    }
-                                }
-                                let _ = local_w.shutdown(std::net::Shutdown::Write);
-                            });
-                            let h2 = scope.spawn(move || {
-                                let mut zt_w = zt_b;
-                                let mut buf = [0u8; 64 * 1024];
-                                loop {
-                                    match local_r.read(&mut buf) {
-                                        Ok(0) => break,
-                                        Ok(n) => {
-                                            if zt_w.write_all(&buf[..n]).is_err() {
-                                                break;
-                                            }
-                                        }
-                                        Err(_) => break,
-                                    }
-                                }
-                            });
-                            let _ = h1.join();
-                            let _ = h2.join();
-                        });
-                        let _ = l("SMB 代理连接结束");
-                    })
-                    .ok();
+                if let Err(e) = crate::smb_proxy::spawn_relay(zt_a, local, log.clone()) {
+                    log(&format!("启动 SMB 代理连接线程失败: {e}"));
+                }
             }
             unsafe { zts_bsd_close(fd); }
             log("虚拟网 SMB 代理已停止");
