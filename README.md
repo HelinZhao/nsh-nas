@@ -30,6 +30,22 @@ nsh run                      # 运行（Rust 改动会重启；TSX 热更新）
 nsh package --target windows # 打包 Windows 应用
 ```
 
+### Android 构建环境（本机 D 盘工具链）
+
+Android SDK/NDK/JDK 位于 D 盘，用户环境变量已配置：
+
+- `ANDROID_HOME` / `ANDROID_SDK_ROOT` = `D:\Android\Sdk`
+- `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` = `D:\Android\Sdk\ndk\27.2.12479018`
+- `JAVA_HOME` = `D:\Android\jdk-17`（Microsoft OpenJDK 17）
+- `GRADLE_USER_HOME` = `D:\Android\gradle`、`ANDROID_USER_HOME` = `D:\Android\.android`
+- `LIBCLANG_PATH` = `D:\Android\libclang\bin`（`quickjs-jit-sys` 的 bindgen 需要）
+- `TEMP` / `TMP` = `D:\Android\tmp`
+- NSH CLI 安装在 `D:\tools\nsh`（`android` 运行时组件已安装，`nsh` 在用户 PATH 中）
+
+Android Rust 目标：`aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
+构建命令：`nsh package --target android -o .nsh\out-android .`，当前默认产出包含 `arm64-v8a` 与 `armeabi-v7a`。
+当前 Android 是**可打包基线**：FTP/mDNS/UI 可编译；libzt 的 Android native 库和 Android SMB 后端尚未接入，相关功能仍是显式不支持的桩实现。
+
 首次拉取 Rust 依赖或打包需要网络。本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io；构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
 
 ## 结构

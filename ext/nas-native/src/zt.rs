@@ -8,7 +8,6 @@ use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-#[cfg(target_os = "windows")]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,6 +60,7 @@ unsafe extern "C" {
 }
 
 /// 初始化并启动 ZeroTier 节点（进程内只调用一次）。
+#[cfg(target_os = "windows")]
 fn ensure_node_started() -> Result<(), String> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     STARTED
@@ -87,11 +87,13 @@ fn ensure_node_started() -> Result<(), String> {
 }
 
 /// 节点是否在线。
+#[cfg(target_os = "windows")]
 pub fn is_online() -> bool {
     ensure_node_started().is_ok() && unsafe { zts_node_is_online() } != 0
 }
 
 /// 节点本机 ID（16 位十六进制字符串）。
+#[cfg(target_os = "windows")]
 pub fn node_id() -> String {
     if ensure_node_started().is_err() {
         return String::new();
@@ -100,6 +102,7 @@ pub fn node_id() -> String {
 }
 
 /// 加入网络（16 位十六进制网络 ID，如 `8056c2e21c000001`）。
+#[cfg(target_os = "windows")]
 pub fn join(net_id: u64) -> Result<(), String> {
     ensure_node_started()?;
     let err = unsafe { zts_net_join(net_id) };
@@ -110,6 +113,7 @@ pub fn join(net_id: u64) -> Result<(), String> {
 }
 
 /// 离开网络。
+#[cfg(target_os = "windows")]
 pub fn leave(net_id: u64) -> Result<(), String> {
     ensure_node_started()?;
     let err = unsafe { zts_net_leave(net_id) };
@@ -120,6 +124,7 @@ pub fn leave(net_id: u64) -> Result<(), String> {
 }
 
 /// 网络状态码（1 = OK，0 = 请求配置中，其余为错误）。
+#[cfg(target_os = "windows")]
 pub fn network_status(net_id: u64) -> i32 {
     if ensure_node_started().is_err() {
         return -1;
@@ -128,6 +133,7 @@ pub fn network_status(net_id: u64) -> i32 {
 }
 
 /// 获取网络分配的虚拟 IPv4 字符串（未分配返回空串）。
+#[cfg(target_os = "windows")]
 pub fn virtual_ip(net_id: u64) -> String {
     if ensure_node_started().is_err() {
         return String::new();
@@ -276,10 +282,12 @@ impl FtpNet for ZtFtpNet {
 }
 
 /// 虚拟网 FTP 服务句柄。
+#[cfg(target_os = "windows")]
 pub struct ZtFtpService {
     stop: Arc<AtomicBool>,
 }
 
+#[cfg(target_os = "windows")]
 impl ZtFtpService {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -469,7 +477,7 @@ pub fn network_status(_: u64) -> i32 { -1 }
 #[cfg(not(target_os = "windows"))]
 pub fn virtual_ip(_: u64) -> String { String::new() }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
     #[test]
     fn zt_node_can_start_and_report_id() {
