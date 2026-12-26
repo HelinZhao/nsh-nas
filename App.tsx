@@ -15,7 +15,15 @@ import {
 import { Application, Tray, Window, type WindowRef } from "nsh/desktop";
 import { AlertDialog } from "nsh/base";
 import logo from "./icon.png";
-import { Nas, type ConfigJs, type EventJs, type IfaceJs, type SmbStatusJs, type ZtStatusJs } from "nas-native";
+import {
+  Nas,
+  type ConfigJs,
+  type EventJs,
+  type FtpsInfoJs,
+  type IfaceJs,
+  type SmbStatusJs,
+  type ZtStatusJs,
+} from "nas-native";
 import { ThemeSwitcher } from "./src/components/ThemeSwitcher";
 import { restoreTheme } from "./src/theme";
 import {
@@ -64,7 +72,7 @@ const tabs: { key: TabKey; label: string; glyph: string; title: string; subtitle
     label: "安全",
     glyph: "◇",
     title: "访问安全",
-    subtitle: "FTP 访问凭据与 Windows SMB 权限说明",
+    subtitle: "FTP 访问凭据、FTPS 加密与 Windows SMB 权限说明",
   },
   {
     key: "logs",
@@ -92,6 +100,16 @@ function formatClock(timestamp: number): string {
   const date = new Date(timestamp);
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function formatFingerprint(fingerprint: string): string {
+  const bytes = fingerprint.split(":").filter(Boolean);
+  if (bytes.length === 0) return "正在生成证书指纹…";
+  const lines: string[] = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    lines.push(bytes.slice(i, i + 16).join(":"));
+  }
+  return lines.join("\n");
 }
 
 function Metric(props: { label: string; value: string; mono?: boolean }) {
@@ -122,6 +140,8 @@ function App() {
   const ztStatus = signal<ZtStatusJs>(Nas.ztStatus());
   const smbStatus = signal<SmbStatusJs>(Nas.smbStatus());
   const smbOn = signal(cfg().smbEnabled);
+  const ftpsOn = signal(cfg().ftpsEnabled);
+  const ftpsInfo = signal<FtpsInfoJs>(Nas.ftpsInfo());
   const backgroundMode = signal(cfg().backgroundMode);
   const lastDiscoveryRefresh = signal(0);
   const autoStart = signal(false);
@@ -138,7 +158,7 @@ function App() {
   const currentPage = computed(() => tabs.find((item) => item.key === tab()) ?? tabs[0]);
   const activeServiceNames = computed(() => {
     const names: string[] = [];
-    if (ftpOn()) names.push("FTP");
+    if (ftpOn()) names.push(ftpsOn() ? "FTPS" : "FTP");
     if (mdnsOn()) names.push("mDNS");
     if (smbOn()) names.push("SMB");
     if (ztStatus().online) names.push("ZeroTier");
@@ -380,6 +400,27 @@ function App() {
     }
   };
 
+  const toggleFtps = (checked: boolean) => {
+    try {
+      Nas.setFtps(checked);
+      ftpsOn.set(checked);
+      ftpsInfo.set(Nas.ftpsInfo());
+      restartFtpIfRunning();
+      ftpsInfo.set(Nas.ftpsInfo());
+      logs.update((l) =>
+        [...l, checked ? "FTPS 已开启：FTP 连接必须使用显式 TLS" : "FTPS 已关闭：FTP 恢复明文传输"].slice(-100),
+      );
+    } catch (e) {
+      try {
+        ftpsOn.set(Nas.config().ftpsEnabled);
+        ftpsInfo.set(Nas.ftpsInfo());
+      } catch {
+        // 配置读取失败时保留原状态，具体错误写入日志。
+      }
+      logs.update((l) => [...l, `FTPS 切换失败: ${String(e)}`].slice(-100));
+    }
+  };
+
   const addShareDir = async () => {
     if (picking()) return;
     picking.set(true);
@@ -608,7 +649,7 @@ function App() {
             <StatusPill label={statusLabel()} tone={statusTone()} />
           </View>
           <View class="flex-row flex-wrap gap-2">
-            <Tag label={`FTP · ${cfg().ftpPort}`} tone={ftpOn() ? "info" : "neutral"} />
+            <Tag label={`${ftpsOn() ? "FTPS" : "FTP"} · ${cfg().ftpPort}`} tone={ftpOn() ? "info" : "neutral"} />
             <Tag label="mDNS" tone={mdnsOn() ? "ok" : "neutral"} />
             <Tag label="SMB" tone={smbOn() ? "ok" : "neutral"} />
             <Tag label="ZeroTier" tone={ztStatus().online ? "info" : "neutral"} />
@@ -628,7 +669,7 @@ function App() {
               <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
                 <ToggleRow
                   title="FTP 服务"
-                  description={`监听 0.0.0.0:${cfg().ftpPort}，提供文件共享`}
+                  description={`监听 0.0.0.0:${cfg().ftpPort}，${ftpsOn() ? "显式 FTPS 强制加密" : "提供文件共享"}`}
                   checked={ftpOn()}
                   onChange={toggleFtp}
                   testID="ftp-toggle"
@@ -663,9 +704,10 @@ function App() {
             <Card class="flex-1">
               <SectionTitle title="访问信息" subtitle="其他设备通过以下地址访问共享内容" />
               <View class="gap-2 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
-                <KeyValue label="FTP 地址" value={`ftp://${primaryIp()}:${cfg().ftpPort}`} mono />
+                <KeyValue label={ftpsOn() ? "FTPS 地址" : "FTP 地址"} value={`ftp://${primaryIp()}:${cfg().ftpPort}`} mono />
                 <KeyValue label="实例名称" value={cfg().instanceName} />
                 <KeyValue label="认证方式" value={username() ? `账号 ${username()}` : password() ? "密码访问" : "匿名访问"} />
+                <KeyValue label="传输加密" value={ftpsOn() ? "FTPS · 强制 TLS" : "明文 FTP"} />
                 <KeyValue label="SMB 共享" value={smbOn() ? `${smbStatus().shares.length} 个共享` : "未开启"} />
               </View>
               <View class="flex-row flex-wrap gap-2">
@@ -856,59 +898,109 @@ function App() {
 
   function SecurityPage() {
     return (
-      <View class="flex-row flex-wrap gap-4">
-        <View style={{ flex: 1, minWidth: 340 }}>
-          <Card class="flex-1">
-            <SectionTitle
-              title="访问密码"
-              subtitle="FTP 访问凭据；留空用户名即匿名访问"
-              right={<Tag label={username() ? "需要认证" : "匿名访问"} tone={username() ? "ok" : "warn"} />}
-            />
-            <Field label="用户名" hint="留空表示匿名访问">
-              <TextInput
-                value={username()}
-                onChange={(v) => username.set(v)}
-                placeholder="留空为匿名"
-                accessibilityLabel="FTP 用户名"
+      <View class="gap-4">
+        <View class="flex-row flex-wrap gap-4">
+          <View style={{ flex: 1, minWidth: 340 }}>
+            <Card class="flex-1">
+              <SectionTitle
+                title="访问密码"
+                subtitle="FTP 访问凭据；留空用户名即匿名访问"
+                right={<Tag label={username() ? "需要认证" : "匿名访问"} tone={username() ? "ok" : "warn"} />}
               />
-            </Field>
-            <Field label="密码">
-              <TextInput
-                masked
-                value={password()}
-                onChange={(v) => password.set(v)}
-                placeholder="访问密码"
-                accessibilityLabel="FTP 密码"
-              />
-            </Field>
-            <View class="flex-row">
-              <ActionButton label="保存密码" tone="primary" small onPress={savePassword} />
-            </View>
-            <View class="rounded-xl border border-info/30 bg-info/10 px-3 py-2.5">
-              <Text class="text-[11px] leading-5 text-info">
-                修改后若 FTP 正在运行，服务会自动重启使密码立即生效。
+              <Field label="用户名" hint="留空表示匿名访问">
+                <TextInput
+                  value={username()}
+                  onChange={(v) => username.set(v)}
+                  placeholder="留空为匿名"
+                  accessibilityLabel="FTP 用户名"
+                />
+              </Field>
+              <Field label="密码">
+                <TextInput
+                  masked
+                  value={password()}
+                  onChange={(v) => password.set(v)}
+                  placeholder="访问密码"
+                  accessibilityLabel="FTP 密码"
+                />
+              </Field>
+              <View class="flex-row">
+                <ActionButton label="保存密码" tone="primary" small onPress={savePassword} />
+              </View>
+              <View class="rounded-xl border border-info/30 bg-info/10 px-3 py-2.5">
+                <Text class="text-[11px] leading-5 text-info">
+                  修改后若 FTP 正在运行，服务会自动重启使密码立即生效。
+                </Text>
+              </View>
+            </Card>
+          </View>
+
+          <View style={{ flex: 1, minWidth: 300 }}>
+            <Card class="flex-1">
+              <SectionTitle title="SMB 权限" subtitle="由 Windows 账号与 NTFS 权限控制" />
+              <View class="gap-2.5 rounded-xl border border-border bg-secondary/35 px-3 py-3">
+                <Text class="text-xs leading-5 text-muted-foreground">
+                  此处的账号密码仅用于 FTP。SMB 不使用应用内密码，需要 Windows 账号登录，并由分享目录的 NTFS 权限决定读写。
+                </Text>
+                <View class="flex-row flex-wrap gap-2">
+                  <Tag label={smbOn() ? "SMB 已开启" : "SMB 未开启"} tone={smbOn() ? "ok" : "neutral"} />
+                  <Tag label={smbStatus().admin ? "管理员" : "普通权限"} tone={smbStatus().admin ? "info" : "warn"} />
+                </View>
+              </View>
+              <Text class="text-[11px] leading-5 text-muted-foreground">
+                如在其他电脑访问 SMB 提示权限不足，请在 Windows 凭据中使用这台电脑上的账户，而不是这里的 FTP 密码。
               </Text>
-            </View>
-          </Card>
+            </Card>
+          </View>
         </View>
 
-        <View style={{ flex: 1, minWidth: 300 }}>
-          <Card class="flex-1">
-            <SectionTitle title="SMB 权限" subtitle="由 Windows 账号与 NTFS 权限控制" />
-            <View class="gap-2.5 rounded-xl border border-border bg-secondary/35 px-3 py-3">
+        <Card>
+          <SectionTitle
+            title="FTPS 传输加密"
+            subtitle="在 FTP 端口上强制使用 TLS，保护账号、命令和文件内容"
+            right={<Tag label={ftpsOn() ? "强制 TLS" : "未启用"} tone={ftpsOn() ? "ok" : "neutral"} />}
+          />
+          <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
+            <ToggleRow
+              title="启用 FTPS"
+              description={
+                ftpsOn()
+                  ? "显式 FTPS（AUTH TLS）；数据通道必须使用 PROT P 加密。"
+                  : "当前 FTP 为明文连接；开启后客户端必须改用显式 FTPS。"
+              }
+              checked={ftpsOn()}
+              onChange={toggleFtps}
+              testID="ftps-toggle"
+            />
+          </View>
+          <If when={ftpsOn()}>
+            <View class="gap-2 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
               <Text class="text-xs leading-5 text-muted-foreground">
-                此处的账号密码仅用于 FTP。SMB 不使用应用内密码，需要 Windows 账号登录，并由分享目录的 NTFS 权限决定读写。
+                首次连接时，在 FTP 客户端核对该证书的 SHA-256 指纹：
               </Text>
-              <View class="flex-row flex-wrap gap-2">
-                <Tag label={smbOn() ? "SMB 已开启" : "SMB 未开启"} tone={smbOn() ? "ok" : "neutral"} />
-                <Tag label={smbStatus().admin ? "管理员" : "普通权限"} tone={smbStatus().admin ? "info" : "warn"} />
-              </View>
+              <Text
+                testID="ftps-fingerprint"
+                class="font-mono text-xs leading-5 text-card-foreground"
+              >
+                {formatFingerprint(ftpsInfo().fingerprint)}
+              </Text>
+              <Text class="text-[11px] leading-5 text-muted-foreground">
+                自签证书（可导入客户端或系统证书存储）：
+              </Text>
+              <Text
+                testID="ftps-cert-path"
+                class="font-mono text-[11px] leading-5 text-muted-foreground"
+              >
+                {ftpsInfo().certPath}
+              </Text>
             </View>
-            <Text class="text-[11px] leading-5 text-muted-foreground">
-              如在其他电脑访问 SMB 提示权限不足，请在 Windows 凭据中使用这台电脑上的账户，而不是这里的 FTP 密码。
+          </If>
+          <View class="rounded-xl border border-info/30 bg-info/10 px-3 py-2.5">
+            <Text class="text-[11px] leading-5 text-info">
+              客户端选择“显式 FTP over TLS（AUTH TLS）”并启用“要求 SSL/TLS 加密数据通道（PROT P）”。启用后明文登录会被拒绝，ZeroTier 虚拟网 FTP 同样生效。本机地址变化会重新签发证书，请以当前指纹为准。
             </Text>
-          </Card>
-        </View>
+          </View>
+        </Card>
       </View>
     );
   }

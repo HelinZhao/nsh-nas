@@ -8,6 +8,7 @@
 use crate::config::Config;
 use crate::discovery::{channel, Discovery, DiscoveryEvent};
 use crate::ftp::{start as ftp_start, FtpOptions, FtpServer};
+use crate::ftps;
 use crate::netif;
 use crate::zt::{self, ZtFtpService};
 use std::sync::{Arc, Mutex};
@@ -111,18 +112,24 @@ impl ServiceManager {
     }
 
     /// 根据配置构造 FTP 选项。
-    fn ftp_options(cfg: &Config) -> FtpOptions {
+    fn ftp_options(cfg: &Config) -> Result<FtpOptions, String> {
         let dirs: Vec<std::path::PathBuf> = cfg
             .effective_dirs()
             .into_iter()
             .map(std::path::PathBuf::from)
             .collect();
-        FtpOptions {
+        let tls = if cfg.ftps_enabled {
+            Some(ftps::server_config(cfg)?)
+        } else {
+            None
+        };
+        Ok(FtpOptions {
             port: cfg.ftp_port,
             share_dirs: dirs,
             username: cfg.username.clone(),
             password: cfg.password.clone(),
-        }
+            tls,
+        })
     }
 
     /// 启动虚拟网 FTP（若已加入 ZeroTier 网络）。
@@ -133,7 +140,7 @@ impl ServiceManager {
         let Some(net_id) = inner.zt_net_id else {
             return Ok(());
         };
-        let opts = Self::ftp_options(&inner.config);
+        let opts = Self::ftp_options(&inner.config)?;
         let log_tx = tx.clone();
         let log = move |msg: &str| {
             let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
@@ -179,7 +186,7 @@ impl ServiceManager {
         let log = move |msg: &str| {
             let _ = tx.send(AppEvent::Log(msg.to_owned()));
         };
-        let opts = Self::ftp_options(&cfg);
+        let opts = Self::ftp_options(&cfg)?;
         let server = ftp_start(opts, Arc::new(log))?;
         inner.ftp = Some(server);
         let _ = Self::start_zt_ftp(&mut inner, &self.tx);

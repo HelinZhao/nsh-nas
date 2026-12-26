@@ -22,5 +22,6 @@ The UI follows the blue/slate console language of the neighbouring `ssh-http-pro
 | LAN refresh | Text and log update | `上次刷新 HH:mm:ss` and a log row update immediately; results arrive through the existing device list. |
 | Share directory “打开” | System file manager | Calls the native `Nas.openFolder` command; Explorer opens at the chosen folder. Failure is written to the log. |
 | Log console | Inner `Scroll` and text selection | The log card fills the remaining page height; text selection uses the primary color and stops auto-scroll while selected. |
+| FTPS switch and certificate summary | Existing switch track/thumb transition; tag and certificate panel update in place | Enabling shows the fingerprint and certificate path, disabling hides them; the row does not move. There is no extra entrance animation; reduced motion keeps the existing instant state change. |
 
 No animation is required to understand state, and no continuous motion is used.

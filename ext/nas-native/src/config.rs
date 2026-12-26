@@ -65,6 +65,9 @@ pub struct Config {
     /// 后台任务模式：关闭主窗口时隐藏到系统托盘，服务继续运行。
     #[serde(default)]
     pub background_mode: bool,
+    /// 显式 FTPS（AUTH TLS）：同端口强制加密 FTP 控制与数据通道。
+    #[serde(default)]
+    pub ftps_enabled: bool,
 }
 
 impl Default for Config {
@@ -83,6 +86,7 @@ impl Default for Config {
             zt_network_id: String::new(),
             smb_enabled: false,
             background_mode: false,
+            ftps_enabled: false,
         }
     }
 }

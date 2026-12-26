@@ -7,6 +7,7 @@ Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现。界面
 ## 功能
 
 - **FTP 服务**：被动模式（PASV/EPSV）、目录浏览、上传下载删除、访问密码认证、防目录穿越
+- **FTPS 传输加密**：安全页可开启显式 FTPS（`AUTH TLS` / `PBSZ` / `PROT P`），控制通道与被动数据通道均使用 TLS，明文登录会被拒绝；首次启用自动生成自签证书并显示 SHA-256 指纹，证书位于 `%APPDATA%\NSH-NAS\ftps\cert.pem`。物理网与 ZeroTier 虚拟网 FTP 共用同一套 FTPS 配置；本机地址或已知虚拟 IP 变化时会换发证书
 - **多分享目录**：通过系统文件夹选择器添加多个目录，FTP 根目录下以文件夹名呈现
 - **分享目录操作**：每个分享目录提供“打开”按钮，直接调用系统文件资源管理器打开该目录；也支持移除
 - **mDNS 自动发现**：广播 `_nasapp._tcp.local.`，浏览局域网设备并标出本机
@@ -44,7 +45,8 @@ nsh.json                 应用清单：appearance=system、theme、依赖
 ext/nas-native/          Rust nshm 模块（nas-native）
   src/lib.rs             #[module] Nas：暴露给 TSX 的 API
   src/config.rs          配置持久化（%APPDATA%\NSH-NAS\config.json）
-  src/ftp.rs             轻量 FTP 服务端（多目录映射，FtpNet 抽象）
+  src/ftp.rs             轻量 FTP/FTPS 服务端（多目录映射，FtpNet 抽象，AUTH TLS / PROT P）
+  src/ftps.rs            自签证书生成、SAN/IP 变更换证、SHA-256 指纹与 rustls 配置
   src/zt.rs              libzt FFI 与虚拟网 FTP（复用 FTP 命令逻辑）
   src/smb.rs             Windows 系统 SMB 共享管理（netapi32 FFI）
   src/discovery.rs       mDNS 注册与浏览
@@ -64,7 +66,7 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 ## 配置
 
 配置保存在 `%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`：
-`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`。
+`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`、`ftps_enabled`。
 
 外观偏好（跟随系统 / 浅色 / 深色）单独存在应用 Storage 的 `appearance` 键。
 

@@ -141,3 +141,23 @@ test("share rows expose an open button before remove", async () => {
   expect(app.texts()).toContain("移除");
   expect(app.layout("id:open-share-0")).not.toBeNull();
 });
+
+test("FTPS toggle shows a certificate fingerprint and restores plain FTP", async () => {
+  const app = await open("./App.tsx", { locale: "zh-CN", platform: "windows", width: 1180, height: 1000 });
+  await app.press("role:button[安全]");
+  expect(app.texts()).toContain("FTPS 传输加密");
+  expect(app.texts()).toContain("未启用");
+
+  await app.press("label:启用 FTPS");
+  await app.waitUntil(() => app.layout("id:ftps-fingerprint") !== null);
+  expect(app.texts()).toContain("强制 TLS");
+  const fingerprintBlock = app.texts().find((text) => /^[0-9A-F]{2}:/.test(text)) ?? "";
+  const fingerprintBytes = fingerprintBlock.split(/[:\s]+/).filter(Boolean);
+  expect(fingerprintBytes.length).toBe(32);
+  expect(fingerprintBytes.every((byte) => /^[0-9A-F]{2}$/.test(byte))).toBe(true);
+  expect(app.texts().join("")).toContain("cert.pem");
+
+  await app.press("label:启用 FTPS");
+  await app.waitUntil(() => app.texts().includes("未启用"));
+  expect(app.layout("id:ftps-fingerprint")).toBeNull();
+});

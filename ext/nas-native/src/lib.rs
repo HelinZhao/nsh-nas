@@ -4,6 +4,7 @@
 mod config;
 mod discovery;
 mod ftp;
+mod ftps;
 mod netif;
 mod service;
 mod shell;
@@ -57,6 +58,7 @@ pub struct ConfigJs {
     pub zt_network_id: String,
     pub smb_enabled: bool,
     pub background_mode: bool,
+    pub ftps_enabled: bool,
 }
 
 /// 后台事件（TSX 对象）。
@@ -98,6 +100,14 @@ pub struct SmbStatusJs {
     pub shares: Vec<String>,
 }
 
+/// FTPS 证书与启用状态（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct FtpsInfoJs {
+    pub enabled: bool,
+    pub fingerprint: String,
+    pub cert_path: String,
+}
+
 /// NAS 原生服务 API。
 #[module]
 pub struct Nas;
@@ -126,6 +136,7 @@ impl Nas {
             zt_network_id: c.zt_network_id,
             smb_enabled: c.smb_enabled,
             background_mode: c.background_mode,
+            ftps_enabled: c.ftps_enabled,
         }
     }
 
@@ -237,6 +248,27 @@ impl Nas {
         let mut cfg = mgr.config();
         cfg.background_mode = enabled;
         mgr.set_config(cfg)
+    }
+
+    /// 开启/关闭 FTPS 强制加密；开启前先确保自签证书可用。
+    pub fn set_ftps(enabled: bool) -> Result<(), String> {
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        cfg.ftps_enabled = enabled;
+        if enabled {
+            ftps::server_config(&cfg)?;
+        }
+        mgr.set_config(cfg)
+    }
+
+    /// 当前 FTPS 启用状态、证书 SHA-256 指纹与证书路径。
+    pub fn ftps_info() -> FtpsInfoJs {
+        let info = ftps::summary(&manager().config());
+        FtpsInfoJs {
+            enabled: info.enabled,
+            fingerprint: info.fingerprint,
+            cert_path: info.cert_path,
+        }
     }
 
     /// 本机主要 IP。

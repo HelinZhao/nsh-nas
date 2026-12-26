@@ -4,7 +4,7 @@
 #![allow(non_camel_case_types, non_upper_case_globals, dead_code)]
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -344,8 +344,7 @@ pub fn start_ftp(net_id: u64, opts: FtpOptions, log: Arc<LogFn>) -> Result<ZtFtp
                         .spawn(move || {
                             let net = ZtFtpNet { ip: ip_for_session, pasv: None };
                         let stream = ZtStream::new(cfd);
-                        let reader = BufReader::new(stream.clone());
-                        ftp::serve_session(reader, stream, net, fake_peer, o, l.as_ref());
+                        ftp::serve_session(stream, net, fake_peer, o, l.as_ref());
                     })
                     .ok();
             }
