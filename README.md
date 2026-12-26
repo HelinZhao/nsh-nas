@@ -44,7 +44,10 @@ Android SDK/NDK/JDK 位于 D 盘，用户环境变量已配置：
 
 Android Rust 目标：`aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
 构建命令：`nsh package --target android -o .nsh\out-android .`，当前默认产出包含 `arm64-v8a` 与 `armeabi-v7a`。
-当前 Android 是**可打包基线**：FTP/mDNS/UI 可编译；libzt 的 Android native 库和 Android SMB 后端尚未接入，相关功能仍是显式不支持的桩实现。
+Android 的 libzt C API 静态库位于 `ext/nas-native/native/android-{arm64-v8a,armeabi-v7a,x86_64}/libzt.a`；
+`build.rs` 会按 Rust 目标架构链接并启用真实的 ZeroTier 传输实现（源码与构建说明见
+`ext/nas-native/native/README.md`）。当前已验证 arm64-v8a APK 的 libzt 编译与链接；
+Android SMB 后端、mDNS MulticastLock 与后台前台服务仍未接入，相关能力在实际设备上仍未完成。
 
 首次拉取 Rust 依赖或打包需要网络。本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io；构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
 

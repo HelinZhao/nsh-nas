@@ -1,0 +1,28 @@
+﻿diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 24b1d79..b55a0f3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -187,13 +187,19 @@ endif()
+ # Android AAR containing libzt.so
+ if(${CMAKE_SYSTEM_NAME} MATCHES "Android")
+     set(BUILD_ANDROID           TRUE)
+-    set(BUILD_STATIC_LIB       FALSE)
+-    set(BUILD_SHARED_LIB        TRUE)
+     set(BUILD_HOST_SELFTEST    FALSE)
+     set(BUILD_HOST_EXAMPLES    FALSE)
+     set(ALLOW_INSTALL_TARGET   FALSE)
+-    set(LANG_WRAPPER_FILE ${LIBZT_SRC_DIR}/bindings/java/*.cxx)
+-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DZTS_ENABLE_JAVA=1")
++    if(ZTS_NDK_ONLY)
++        # Pure C API static library for embedding in native apps (e.g. Rust/nsh).
++        set(BUILD_STATIC_LIB        TRUE)
++        set(BUILD_SHARED_LIB       FALSE)
++    else()
++        set(BUILD_STATIC_LIB       FALSE)
++        set(BUILD_SHARED_LIB        TRUE)
++        set(LANG_WRAPPER_FILE ${LIBZT_SRC_DIR}/bindings/java/*.cxx)
++        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DZTS_ENABLE_JAVA=1")
++    endif()
+ endif()
+ 
+ if(BUILD_MACOS_FRAMEWORK)

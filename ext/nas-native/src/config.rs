@@ -97,6 +97,10 @@ impl Default for Config {
 
 /// 默认共享目录：用户主目录下的 `NSH-NAS-Share`。
 pub fn default_share_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(dir) = nsh_core::data_dir() {
+        return dir.join("shares");
+    }
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
@@ -115,7 +119,9 @@ pub fn config_path() -> PathBuf {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join("AppData\\Roaming")
         });
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    let base = nsh_core::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))

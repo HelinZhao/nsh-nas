@@ -36,7 +36,7 @@ struct zts_sockaddr_in {
     sin_zero: [c_char; 8],
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 unsafe extern "C" {
     fn zts_init_from_storage(path: *const c_char) -> c_int;
     fn zts_node_start() -> c_int;
@@ -60,7 +60,7 @@ unsafe extern "C" {
 }
 
 /// 初始化并启动 ZeroTier 节点（进程内只调用一次）。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 fn ensure_node_started() -> Result<(), String> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     STARTED
@@ -87,13 +87,13 @@ fn ensure_node_started() -> Result<(), String> {
 }
 
 /// 节点是否在线。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub fn is_online() -> bool {
     ensure_node_started().is_ok() && unsafe { zts_node_is_online() } != 0
 }
 
 /// 节点本机 ID（16 位十六进制字符串）。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub fn node_id() -> String {
     if ensure_node_started().is_err() {
         return String::new();
@@ -102,7 +102,7 @@ pub fn node_id() -> String {
 }
 
 /// 加入网络（16 位十六进制网络 ID，如 `8056c2e21c000001`）。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub fn join(net_id: u64) -> Result<(), String> {
     ensure_node_started()?;
     let err = unsafe { zts_net_join(net_id) };
@@ -113,7 +113,7 @@ pub fn join(net_id: u64) -> Result<(), String> {
 }
 
 /// 离开网络。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub fn leave(net_id: u64) -> Result<(), String> {
     ensure_node_started()?;
     let err = unsafe { zts_net_leave(net_id) };
@@ -124,7 +124,7 @@ pub fn leave(net_id: u64) -> Result<(), String> {
 }
 
 /// 网络状态码（1 = OK，0 = 请求配置中，其余为错误）。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub fn network_status(net_id: u64) -> i32 {
     if ensure_node_started().is_err() {
         return -1;
@@ -133,7 +133,7 @@ pub fn network_status(net_id: u64) -> i32 {
 }
 
 /// 获取网络分配的虚拟 IPv4 字符串（未分配返回空串）。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub fn virtual_ip(net_id: u64) -> String {
     if ensure_node_started().is_err() {
         return String::new();
@@ -151,18 +151,18 @@ pub fn virtual_ip(net_id: u64) -> String {
 }
 
 /// 把 zts_bsd_* fd 包装为 Rust 的 Read + Write。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 #[derive(Clone)]
 struct ZtStream(c_int, Arc<()>);
 
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 impl ZtStream {
     fn new(fd: c_int) -> Self {
         Self(fd, Arc::new(()))
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 impl Read for ZtStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = unsafe { zts_bsd_recv(self.0, buf.as_mut_ptr() as *mut c_void, buf.len(), 0) };
@@ -174,7 +174,7 @@ impl Read for ZtStream {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 impl Write for ZtStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = unsafe { zts_bsd_send(self.0, buf.as_ptr() as *const c_void, buf.len(), 0) };
@@ -189,7 +189,7 @@ impl Write for ZtStream {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 impl crate::smb_proxy::ProxyStream for ZtStream {
     fn shutdown_write(&mut self) {
         unsafe {
@@ -198,7 +198,7 @@ impl crate::smb_proxy::ProxyStream for ZtStream {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 impl Drop for ZtStream {
     fn drop(&mut self) {
         if Arc::strong_count(&self.1) == 1 {
@@ -208,7 +208,7 @@ impl Drop for ZtStream {
 }
 
 /// 把 IPv4 字符串转成 zts_sockaddr_in。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 fn sockaddr(ip: &str, port: u16) -> Option<zts_sockaddr_in> {
     let parts: Vec<u8> = ip.split('.').filter_map(|s| s.parse().ok()).collect();
     if parts.len() != 4 {
@@ -226,13 +226,13 @@ fn sockaddr(ip: &str, port: u16) -> Option<zts_sockaddr_in> {
 }
 
 /// 虚拟网 FTP 被动数据连接实现。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 struct ZtFtpNet {
     ip: String,
     pasv: Option<c_int>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 impl FtpNet for ZtFtpNet {
     type Data = ZtStream;
     fn open_passive(&mut self, _peer: SocketAddr) -> Result<SocketAddr, String> {
@@ -282,12 +282,12 @@ impl FtpNet for ZtFtpNet {
 }
 
 /// 虚拟网 FTP 服务句柄。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub struct ZtFtpService {
     stop: Arc<AtomicBool>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 impl ZtFtpService {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -295,7 +295,7 @@ impl ZtFtpService {
 }
 
 /// 在已加入的 ZeroTier 网络上启动 FTP 监听（复用物理网的 FTP 命令逻辑）。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub fn start_ftp(net_id: u64, opts: FtpOptions, log: Arc<LogFn>) -> Result<ZtFtpService, String> {
     ensure_node_started()?;
     let stop = Arc::new(AtomicBool::new(false));
@@ -380,7 +380,7 @@ pub fn start_ftp(net_id: u64, opts: FtpOptions, log: Arc<LogFn>) -> Result<ZtFtp
 /// Windows 系统 SMB（LanmanServer）是独立系统服务，无法直接加入 libzt 用户态网络；
 /// 这里用 libzt 的 zts_bsd_* socket 接收虚拟网连接，再连本机 127.0.0.1:445 双向转发字节。
 /// SMB 协议本身无需解析，对客户端完全透明。仅物理网系统 SMB 可用时才有意义（需管理员建共享）。
-#[cfg(target_os = "windows")]
+#[cfg(libzt)]
 pub fn start_smb_proxy(
     net_id: u64,
     local_port: u16,
@@ -450,34 +450,34 @@ pub fn start_smb_proxy(
     Ok(ZtFtpService { stop })
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(libzt))]
 pub fn start_smb_proxy(_: u64, _: u16, _: Arc<AtomicBool>, _: Arc<LogFn>) -> Result<ZtFtpService, String> {
-    Err("libzt 仅支持 Windows".into())
+    Err("当前平台未配置 libzt 原生库".into())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(libzt))]
 pub struct ZtFtpService;
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(libzt))]
 impl ZtFtpService { pub fn stop(&self) {} }
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(libzt))]
 pub fn start_ftp(_: u64, _: FtpOptions, _: Arc<LogFn>) -> Result<ZtFtpService, String> {
-    Err("libzt 仅支持 Windows".into())
+    Err("当前平台未配置 libzt 原生库".into())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(libzt))]
 pub fn is_online() -> bool { false }
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(libzt))]
 pub fn node_id() -> String { String::new() }
-#[cfg(not(target_os = "windows"))]
-pub fn join(_: u64) -> Result<(), String> { Err("libzt 仅支持 Windows".into()) }
-#[cfg(not(target_os = "windows"))]
-pub fn leave(_: u64) -> Result<(), String> { Err("libzt 仅支持 Windows".into()) }
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(libzt))]
+pub fn join(_: u64) -> Result<(), String> { Err("当前平台未配置 libzt 原生库".into()) }
+#[cfg(not(libzt))]
+pub fn leave(_: u64) -> Result<(), String> { Err("当前平台未配置 libzt 原生库".into()) }
+#[cfg(not(libzt))]
 pub fn network_status(_: u64) -> i32 { -1 }
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(libzt))]
 pub fn virtual_ip(_: u64) -> String { String::new() }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, libzt))]
 mod tests {
     #[test]
     fn zt_node_can_start_and_report_id() {
