@@ -47,7 +47,8 @@ Android Rust 目标：`aarch64-linux-android`、`armv7-linux-androideabi`、`x86
 Android 的 libzt C API 静态库位于 `ext/nas-native/native/android-{arm64-v8a,armeabi-v7a,x86_64}/libzt.a`；
 `build.rs` 会按 Rust 目标架构链接并启用真实的 ZeroTier 传输实现（源码与构建说明见
 `ext/nas-native/native/README.md`）。当前已验证 arm64-v8a APK 的 libzt 编译与链接；
-Android SMB 后端、mDNS MulticastLock 与后台前台服务仍未接入，相关能力在实际设备上仍未完成。
+Android mDNS 启停时会通过 JNI 获取 `WifiManager.MulticastLock`，`nsh.json` 已声明
+`ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE`。Android SMB 后端与后台前台服务仍未接入。
 
 首次拉取 Rust 依赖或打包需要网络。本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io；构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
 

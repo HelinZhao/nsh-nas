@@ -5,6 +5,7 @@ mod config;
 mod discovery;
 mod ftp;
 mod ftps;
+mod multicast;
 mod netif;
 mod service;
 mod shell;

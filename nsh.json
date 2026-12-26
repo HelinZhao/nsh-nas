@@ -15,6 +15,9 @@
   "application": {
     "quitMode": "explicit"
   },
+  "android": {
+    "permissions": ["ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE"]
+  },
   "dependencies": {
     "nas-native": {
       "path": "ext/nas-native"

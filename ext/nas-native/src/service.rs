@@ -46,6 +46,7 @@ struct Inner {
     zt_smb: Option<ZtFtpService>,
     zt_net_id: Option<u64>,
     discovery: Option<Discovery>,
+    multicast: Option<crate::multicast::MulticastLock>,
     disc_tx: std::sync::mpsc::Sender<DiscoveryEvent>,
     disc_rx: Option<std::sync::mpsc::Receiver<DiscoveryEvent>>,
 }
@@ -62,6 +63,7 @@ impl ServiceManager {
                 zt_smb: None,
                 zt_net_id: None,
                 discovery: None,
+                multicast: None,
                 disc_tx,
                 disc_rx: Some(disc_rx),
             }),
@@ -302,12 +304,14 @@ impl ServiceManager {
         if inner.discovery.is_some() {
             return Ok(());
         }
+        let multicast = crate::multicast::MulticastLock::acquire()?;
         let mut discovery = Discovery::new(inner.disc_tx.clone())?;
         let cfg = inner.config.clone();
         let ip = netif::primary_ip().unwrap_or_else(|| "127.0.0.1".to_owned());
         discovery.register(&cfg.instance_name, &ip, cfg.ftp_port, 445)?;
         discovery.browse()?;
         inner.discovery = Some(discovery);
+        inner.multicast = Some(multicast);
         let _ = self.tx.send(AppEvent::MdnsState(true));
         Ok(())
     }
@@ -317,8 +321,9 @@ impl ServiceManager {
         let mut inner = self.inner.lock().unwrap();
         if let Some(mut d) = inner.discovery.take() {
             d.unregister();
-            let _ = self.tx.send(AppEvent::MdnsState(false));
         }
+        inner.multicast.take();
+        let _ = self.tx.send(AppEvent::MdnsState(false));
     }
 
     /// 主动重新发起局域网发现查询；未开启 mDNS 时返回错误。
