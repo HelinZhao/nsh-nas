@@ -46,7 +46,7 @@ Android Rust 目标：`aarch64-linux-android`、`armv7-linux-androideabi`、`x86
 构建命令：`nsh package --target android -o .nsh\out-android .`，当前默认产出包含 `arm64-v8a` 与 `armeabi-v7a`。
 Android 的 libzt C API 静态库位于 `ext/nas-native/native/android-{arm64-v8a,armeabi-v7a,x86_64}/libzt.a`；
 `build.rs` 会按 Rust 目标架构链接并启用真实的 ZeroTier 传输实现（源码与构建说明见
-`ext/nas-native/native/README.md`）。当前已验证 arm64-v8a APK 的 libzt 编译与链接；
+`ext/nas-native/native/README.md`）。当前已验证 arm64-v8a 与 armeabi-v7a 双 ABI APK 的 libzt 编译与链接；
 Android mDNS 启停时会通过 JNI 获取 `WifiManager.MulticastLock`，`nsh.json` 已声明
 `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE`。Android SMB 后端与后台前台服务仍未接入。
 
