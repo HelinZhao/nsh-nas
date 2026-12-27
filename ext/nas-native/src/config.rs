@@ -8,8 +8,13 @@ use std::path::PathBuf;
 pub const DEFAULT_FTP_PORT: u16 = 2121;
 /// mDNS 服务类型。
 pub const SERVICE_TYPE: &str = "_nasapp._tcp.local.";
-/// 默认实例名。
+/// 无法读取设备名称时的回退实例名。
 pub const DEFAULT_INSTANCE: &str = "NSH-NAS";
+
+/// 设备名称（Windows 计算机名 / Android 系统设备名），作为默认实例名。
+pub fn default_instance_name() -> String {
+    crate::android_storage::device_name().unwrap_or_else(|| DEFAULT_INSTANCE.to_owned())
+}
 
 /// 外观模式：跟随系统 / 浅色 / 深色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -77,7 +82,7 @@ impl Default for Config {
     fn default() -> Self {
         let share = default_share_dir();
         Self {
-            instance_name: DEFAULT_INSTANCE.to_owned(),
+            instance_name: default_instance_name(),
             ftp_port: DEFAULT_FTP_PORT,
             share_dir: share.to_string_lossy().into_owned(),
             share_dirs: vec![share.to_string_lossy().into_owned()],
@@ -144,6 +149,10 @@ impl Config {
         // 兼容旧配置：没有 share_dirs 时用 share_dir 迁移。
         if cfg.share_dirs.is_empty() && !cfg.share_dir.is_empty() {
             cfg.share_dirs = vec![cfg.share_dir.clone()];
+        }
+        // 旧版默认实例名迁移为设备名；空值同样回填。
+        if cfg.instance_name.trim().is_empty() || cfg.instance_name == DEFAULT_INSTANCE {
+            cfg.instance_name = default_instance_name();
         }
         cfg
     }

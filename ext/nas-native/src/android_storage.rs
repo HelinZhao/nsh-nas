@@ -13,6 +13,83 @@ use crate::{
 
 const ANDROID_ROOT: &str = "/storage/emulated/0";
 
+/// 设备名称，用作首次启动的 NAS 实例名。
+pub fn device_name() -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        use jni::objects::{JObject, JString, JValue};
+        use jni::JavaVM;
+
+        let context = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.ok()?;
+        let mut env = vm.attach_current_thread().ok()?;
+        let context_obj = unsafe { JObject::from_raw(context.context().cast()) };
+        let from_settings = (|| -> Option<String> {
+            let resolver = env
+                .call_method(
+                    &context_obj,
+                    "getContentResolver",
+                    "()Landroid/content/ContentResolver;",
+                    &[],
+                )
+                .ok()?
+                .l()
+                .ok()?;
+            let key = env.new_string("device_name").ok()?;
+            let value = env
+                .call_static_method(
+                    "android/provider/Settings$Global",
+                    "getString",
+                    "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&resolver), JValue::Object(&key)],
+                )
+                .ok()?
+                .l()
+                .ok()?;
+            if value.is_null() {
+                return None;
+            }
+            let name: String = env.get_string(&JString::from(value)).ok()?.into();
+            let name = name.trim();
+            if name.is_empty() {
+                None
+            } else {
+                Some(name.to_owned())
+            }
+        })();
+        if from_settings.is_some() {
+            return from_settings;
+        }
+        let model = env
+            .get_static_field("android/os/Build", "MODEL", "Ljava/lang/String;")
+            .ok()?
+            .l()
+            .ok()?;
+        if model.is_null() {
+            return None;
+        }
+        let name: String = env.get_string(&JString::from(model)).ok()?.into();
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return std::env::var("COMPUTERNAME")
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "windows")))]
+    {
+        let from_env = std::env::var("HOSTNAME").ok();
+        let from_file = std::fs::read_to_string("/etc/hostname").ok();
+        return from_env
+            .or(from_file)
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+    }
+}
+
 /// 当前平台是否有 Android 直接共享能力，以及是否已授予所有文件访问。
 pub fn status() -> AndroidStorageStatusJs {
     #[cfg(target_os = "android")]

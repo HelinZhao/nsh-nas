@@ -4,6 +4,7 @@ import {
   effect,
   Image,
   mount,
+  platform,
   Scroll,
   signal,
   Text,
@@ -126,6 +127,7 @@ function Metric(props: { label: string; value: string; mono?: boolean }) {
 }
 
 function App() {
+  const isAndroid = platform.os === "android";
   const cfg = signal<ConfigJs>(Nas.config());
   const ftpOn = signal(cfg().ftpEnabled);
   const mdnsOn = signal(cfg().mdnsEnabled);
@@ -208,6 +210,7 @@ function App() {
 
   // 后台任务模式：显示托盘入口，关闭主窗口只隐藏而不停止共享服务。
   effect(() => {
+    if (isAndroid) return;
     if (!backgroundMode()) {
       Tray.set(null);
       return;
@@ -227,6 +230,7 @@ function App() {
 
   // 开机自启以 Windows 实际状态为准，不把过期副本写回系统。
   effect(() => {
+    if (isAndroid) return;
     let active = true;
     void Application.launchAtLogin()
       .then((enabled) => {
@@ -372,7 +376,7 @@ function App() {
   };
 
   const handleClosePress = () => {
-    if (backgroundMode()) {
+    if (backgroundMode() && !isAndroid) {
       const win = mainWindow ?? Window.get("main");
       if (win) {
         win.hide();
@@ -911,7 +915,7 @@ function App() {
                 </View>
                 <View class="flex-row flex-wrap gap-2">
                   <ActionButton
-                    label="返回分享目录"
+                    label="取消"
                     tone="ghost"
                     small
                     onPress={closeAndroidDirectoryPicker}
@@ -967,7 +971,7 @@ function App() {
               </View>
               <View class="flex-row flex-wrap gap-2">
                 <ActionButton
-                  label="返回分享目录"
+                  label="取消"
                   tone="ghost"
                   small
                   onPress={closeAndroidDirectoryPicker}
@@ -1483,45 +1487,60 @@ function App() {
           <ThemeSwitcher />
         </Card>
 
-        <Card>
-          <SectionTitle title="启动与后台" subtitle="控制主窗口关闭后的行为与 Windows 登录启动" />
-          <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
-            <ToggleRow
-              title="后台任务模式"
-              description={
-                backgroundMode()
-                  ? "关闭窗口时隐藏到系统托盘，FTP、mDNS、ZeroTier 与 SMB 服务继续运行。右键托盘图标可退出应用。"
-                  : "关闭窗口时退出应用并停止共享服务。"
-              }
-              checked={backgroundMode()}
-              onChange={toggleBackgroundMode}
-              testID="background-mode-toggle"
-            />
-            <Divider />
-            <ToggleRow
-              title="开机自启"
-              description={
-                !autoStartReady()
-                  ? "正在读取 Windows 启动项…"
-                  : autoStart()
-                    ? "登录 Windows 后自动启动 NSH NAS。"
-                    : "登录 Windows 后不会自动启动。"
-              }
-              checked={autoStart()}
-              disabled={!autoStartReady() || autoStartBusy()}
-              onChange={toggleAutoStart}
-              testID="autostart-toggle"
-            />
-          </View>
-          <If when={!!autoStartError()}>
-            <Text class="text-xs leading-5 text-destructive">{autoStartError()}</Text>
-          </If>
-          <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
-            <Text class="text-[11px] leading-5 text-muted-foreground">
-              开机自启由 Windows 启动项管理；若在系统设置中关闭，应用会把这里同步为未开启。
-            </Text>
-          </View>
-        </Card>
+        <If when={!isAndroid}>
+          <Card>
+            <SectionTitle title="启动与后台" subtitle="控制主窗口关闭后的行为与 Windows 登录启动" />
+            <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
+              <ToggleRow
+                title="后台任务模式"
+                description={
+                  backgroundMode()
+                    ? "关闭窗口时隐藏到系统托盘，FTP、mDNS、ZeroTier 与 SMB 服务继续运行。右键托盘图标可退出应用。"
+                    : "关闭窗口时退出应用并停止共享服务。"
+                }
+                checked={backgroundMode()}
+                onChange={toggleBackgroundMode}
+                testID="background-mode-toggle"
+              />
+              <Divider />
+              <ToggleRow
+                title="开机自启"
+                description={
+                  !autoStartReady()
+                    ? "正在读取 Windows 启动项…"
+                    : autoStart()
+                      ? "登录 Windows 后自动启动 NSH NAS。"
+                      : "登录 Windows 后不会自动启动。"
+                }
+                checked={autoStart()}
+                disabled={!autoStartReady() || autoStartBusy()}
+                onChange={toggleAutoStart}
+                testID="autostart-toggle"
+              />
+            </View>
+            <If when={!!autoStartError()}>
+              <Text class="text-xs leading-5 text-destructive">{autoStartError()}</Text>
+            </If>
+            <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+              <Text class="text-[11px] leading-5 text-muted-foreground">
+                开机自启由 Windows 启动项管理；若在系统设置中关闭，应用会把这里同步为未开启。
+              </Text>
+            </View>
+          </Card>
+        </If>
+        <If when={isAndroid}>
+          <Card>
+            <SectionTitle title="启动与后台" subtitle="Android 的进程与启动由系统管理" />
+            <View class="gap-1.5 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+              <Text class="text-xs leading-5 text-card-foreground">
+                Android 版暂不支持开机自启动和托盘后台模式。NSH 的登录启动接口只适用于桌面系统，因此这里不再显示 Windows 的启动项开关。
+              </Text>
+              <Text class="text-[11px] leading-5 text-muted-foreground">
+                离开应用或系统回收进程后，共享服务可能停止；可在系统设置中将 NSH NAS 设为不限制电量使用，以减少后台被停止。
+              </Text>
+            </View>
+          </Card>
+        </If>
       </View>
     );
   }

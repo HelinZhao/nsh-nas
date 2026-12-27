@@ -52,6 +52,8 @@ Android mDNS 启停时会通过 JNI 获取 `WifiManager.MulticastLock`，`nsh.js
 需要在系统设置中为本应用开启 `MANAGE_EXTERNAL_STORAGE`（所有文件访问），授权后直接共享原目录，
 不经过 NSH 的复制式 SAF 选择器。目录浏览器会在“存储位置”中列出内部存储和已挂载的 SD 卡等外置卷
 （`/storage/*`），可跨卷直接选择目录。Android SMB 后端与后台前台服务仍未接入。
+实例名称默认取设备名：Windows 使用 `COMPUTERNAME`，Android 使用系统设备名称（如 `TB321FU`）；
+旧版默认值 `NSH-NAS` 会自动迁移。Android 版暂不支持开机自启动和托盘后台模式，设置页会显示准确说明。
 
 首次拉取 Rust 依赖或打包需要网络。本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io；构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
 

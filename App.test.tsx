@@ -108,6 +108,15 @@ test("background mode keeps services alive after closing the window", async () =
   await app.waitUntil(() => app.texts().includes("关闭窗口时退出应用并停止共享服务。"));
 });
 
+test("Android settings explain startup limits without Windows-only controls", async () => {
+  const app = await open("./App.tsx", { locale: "zh-CN", platform: "android" });
+  await app.press("role:button[设置]");
+  expect(app.texts()).toContain("Android 的进程与启动由系统管理");
+  expect(app.texts().some((text) => text.includes("Android 版暂不支持开机自启动"))).toBe(true);
+  expect(app.texts()).not.toContain("开机自启");
+  expect(app.texts()).not.toContain("后台任务模式");
+});
+
 test("log console fills the remaining height and grows with the window", async () => {
   const normal = await open("./App.tsx", { locale: "zh-CN", platform: "windows", width: 1180, height: 840 });
   await normal.press("id:tab-logs");
