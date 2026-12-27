@@ -24,5 +24,6 @@ The UI follows the blue/slate console language of the neighbouring `ssh-http-pro
 | Log console | Inner `Scroll` and text selection | The log card fills the remaining page height; text selection uses the primary color and stops auto-scroll while selected. |
 | FTPS switch and certificate summary | Existing switch track/thumb transition; tag and certificate panel update in place | Enabling shows the fingerprint and certificate path, disabling hides them; the row does not move. There is no extra entrance animation; reduced motion keeps the existing instant state change. |
 | SMB temporary account | Existing switch track/thumb transition; credential card and status tag update in place | Enabling shows the generated username/password and copy actions; disabling removes the card. Guards explain why the switch is disabled when SMB is off or the app is not elevated. There is no extra entrance animation. |
+| Android share directory browser | Existing page content swaps between share list and directory browser; folder rows and `上一级` update the current path in place | State changes are instant with the existing `ActionButton` pressed opacity; there is no entrance animation, so reduced motion shows the same result. Permission status updates after returning from Android settings. |
 
 No animation is required to understand state, and no continuous motion is used.

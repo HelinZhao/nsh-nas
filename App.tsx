@@ -17,6 +17,8 @@ import { AlertDialog } from "nsh/base";
 import logo from "./icon.png";
 import {
   Nas,
+  type AndroidDirectoryJs,
+  type AndroidStorageStatusJs,
   type ConfigJs,
   type EventJs,
   type FtpsInfoJs,
@@ -136,6 +138,12 @@ function App() {
   const username = signal(cfg().username);
   const password = signal(cfg().password);
   const picking = signal(false);
+  const androidStorage = signal<AndroidStorageStatusJs>(Nas.androidStorageStatus());
+  const dirPickerOpen = signal(false);
+  const dirListing = signal<AndroidDirectoryJs | null>(null);
+  const dirBusy = signal(false);
+  const dirError = signal("");
+  let awaitingAndroidGrant = false;
   const ztInput = signal(cfg().ztNetworkId);
   const ztStatus = signal<ZtStatusJs>(Nas.ztStatus());
   const smbStatus = signal<SmbStatusJs>(Nas.smbStatus());
@@ -426,7 +434,96 @@ function App() {
     }
   };
 
+  const loadAndroidDirectory = (path: string) => {
+    dirBusy.set(true);
+    dirError.set("");
+    try {
+      dirListing.set(Nas.listAndroidDirectories(path));
+    } catch (e) {
+      dirError.set(String(e));
+      logs.update((l) => [...l, `读取目录失败: ${String(e)}`].slice(-100));
+    } finally {
+      dirBusy.set(false);
+    }
+  };
+
+  const requestAndroidStorage = () => {
+    awaitingAndroidGrant = true;
+    try {
+      Nas.openAndroidStorageSettings();
+      logs.update((l) => [...l, "请在系统设置中允许 NSH NAS 的“所有文件访问”权限"].slice(-100));
+    } catch (e) {
+      awaitingAndroidGrant = false;
+      dirError.set(String(e));
+      logs.update((l) => [...l, `打开存储权限设置失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const openAndroidDirectoryPicker = () => {
+    dirListing.set(null);
+    dirError.set("");
+    dirPickerOpen.set(true);
+    if (androidStorage().granted) {
+      loadAndroidDirectory("");
+    } else {
+      requestAndroidStorage();
+    }
+  };
+
+  const closeAndroidDirectoryPicker = () => {
+    awaitingAndroidGrant = false;
+    dirPickerOpen.set(false);
+    dirListing.set(null);
+    dirError.set("");
+  };
+
+  const confirmAndroidDirectory = () => {
+    const listing = dirListing();
+    if (!listing || dirBusy()) return;
+    try {
+      Nas.addShareDir(listing.path);
+      shareDirs.set(Nas.config().shareDirs);
+      restartFtpIfRunning();
+      logs.update((l) => [...l, `已添加分享目录: ${listing.path}`].slice(-100));
+      closeAndroidDirectoryPicker();
+    } catch (e) {
+      dirError.set(String(e));
+      logs.update((l) => [...l, `添加目录失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  setInterval(() => {
+    if (!androidStorage().supported) return;
+    try {
+      const next = Nas.androidStorageStatus();
+      const currentVolumes = androidStorage().volumes.map((v) => v.path).join("|");
+      const nextVolumes = next.volumes.map((v) => v.path).join("|");
+      if (
+        next.granted !== androidStorage().granted ||
+        next.detail !== androidStorage().detail ||
+        nextVolumes !== currentVolumes
+      ) {
+        androidStorage.set(next);
+      }
+      if (next.granted && awaitingAndroidGrant && dirPickerOpen()) {
+        awaitingAndroidGrant = false;
+        loadAndroidDirectory("");
+      }
+    } catch {
+      // Native status failures are reflected in the permission card instead of interrupting the UI timer.
+    }
+  }, 800);
+
   const addShareDir = async () => {
+    if (androidStorage().supported) {
+      try {
+        androidStorage.set(Nas.androidStorageStatus());
+      } catch (e) {
+        dirError.set(String(e));
+      }
+      openAndroidDirectoryPicker();
+      return;
+    }
     if (picking()) return;
     picking.set(true);
     try {
@@ -762,7 +859,139 @@ function App() {
     );
   }
 
-  function SharesPage() {
+  function AndroidDirectoryPicker() {
+    const entries = () => dirListing()?.entries ?? [];
+    const parent = () => dirListing()?.parent ?? "";
+    const volumes = () => androidStorage().volumes;
+    const isCurrentVolume = (path: string) => {
+      const current = dirListing()?.path ?? "";
+      return current === path || current.startsWith(`${path}/`);
+    };
+    const goParent = () => {
+      const target = parent();
+      if (target && !dirBusy()) loadAndroidDirectory(target);
+    };
+    return (
+      <View class="gap-4">
+        <Card>
+          <SectionTitle
+            title="添加 Android 分享目录"
+            subtitle={androidStorage().granted ? "直接共享原文件夹，不复制文件" : "先允许“所有文件访问”，才能读取设备上的原目录"}
+            right={
+              <Tag
+                label={androidStorage().granted ? "已授权" : "待授权"}
+                tone={androidStorage().granted ? "ok" : "warn"}
+              />
+            }
+          />
+          <If
+            when={!androidStorage().granted}
+            else={
+              <View class="gap-3">
+                <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+                  <Text class="text-[11px] font-medium text-muted-foreground">当前目录</Text>
+                  <Text class="font-mono text-xs leading-5 text-card-foreground">
+                    {dirListing()?.path ?? "正在读取目录…"}
+                  </Text>
+                </View>
+                <View class="gap-1.5">
+                  <Text class="text-[11px] font-medium text-muted-foreground">存储位置</Text>
+                  <View class="flex-row flex-wrap gap-2">
+                    {volumes().map((volume) => (
+                      <ActionButton
+                        label={volume.label}
+                        small
+                        tone={isCurrentVolume(volume.path) ? "primary" : "secondary"}
+                        disabled={dirBusy()}
+                        onPress={() => loadAndroidDirectory(volume.path)}
+                        testID={`android-volume-${volume.path}`}
+                      />
+                    ))}
+                  </View>
+                </View>
+                <View class="flex-row flex-wrap gap-2">
+                  <ActionButton
+                    label="返回分享目录"
+                    tone="ghost"
+                    small
+                    onPress={closeAndroidDirectoryPicker}
+                    testID="android-dir-back"
+                  />
+                  <ActionButton
+                    label="上一级"
+                    small
+                    disabled={!parent() || dirBusy()}
+                    onPress={goParent}
+                    testID="android-dir-up"
+                  />
+                  <ActionButton
+                    label={dirBusy() ? "读取中…" : "选择当前目录"}
+                    tone="primary"
+                    small
+                    disabled={dirBusy() || !dirListing()}
+                    onPress={confirmAndroidDirectory}
+                    testID="android-dir-confirm"
+                  />
+                </View>
+                <If when={!!dirError()}>
+                  <Text class="text-xs leading-5 text-destructive">{dirError()}</Text>
+                </If>
+                <If
+                  when={entries().length === 0 && !dirBusy()}
+                  else={
+                    <View class="gap-1 rounded-xl border border-border p-2">
+                      {entries().map((entry) => (
+                        <ActionButton
+                          label={entry.name}
+                          align="start"
+                          class="w-full"
+                          disabled={dirBusy()}
+                          onPress={() => loadAndroidDirectory(entry.path)}
+                          testID={`android-dir-${entry.name}`}
+                        />
+                      ))}
+                    </View>
+                  }
+                >
+                  <Empty title="这里没有子文件夹" detail="可以选择当前目录，或点“上一级”返回。" />
+                </If>
+              </View>
+            }
+          >
+            <View class="gap-3">
+              <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+                <Text class="text-xs leading-5 text-card-foreground">
+                  为了直接共享原目录，需要允许 NSH NAS 访问设备上的所有文件。这个权限只用于浏览并共享你主动选择的目录；不会上传或删除其他文件。
+                </Text>
+                <Text class="text-[11px] leading-4 text-muted-foreground">{androidStorage().detail}</Text>
+              </View>
+              <View class="flex-row flex-wrap gap-2">
+                <ActionButton
+                  label="返回分享目录"
+                  tone="ghost"
+                  small
+                  onPress={closeAndroidDirectoryPicker}
+                  testID="android-storage-cancel"
+                />
+                <ActionButton
+                  label="打开所有文件访问设置"
+                  tone="primary"
+                  small
+                  onPress={requestAndroidStorage}
+                  testID="android-storage-grant"
+                />
+              </View>
+              <If when={!!dirError()}>
+                <Text class="text-xs leading-5 text-destructive">{dirError()}</Text>
+              </If>
+            </View>
+          </If>
+        </Card>
+      </View>
+    );
+  }
+
+  function SharesPageContent() {
     return (
       <View class="flex-row flex-wrap gap-4">
         <View style={{ flex: 1, minWidth: 340 }}>
@@ -772,6 +1001,29 @@ function App() {
               subtitle="FTP 与 SMB 共用；FTP 根目录下以文件夹名呈现"
               right={<Tag label={`${shareDirs().length} 个`} />}
             />
+            <If when={androidStorage().supported}>
+              <View class="gap-1.5 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+                <View class="flex-row items-center justify-between gap-3">
+                  <Text class="text-xs font-medium text-card-foreground">Android 原目录共享</Text>
+                  <Tag
+                    label={androidStorage().granted ? "所有文件访问已授权" : "需要所有文件访问权限"}
+                    tone={androidStorage().granted ? "ok" : "warn"}
+                  />
+                </View>
+                <Text class="text-[11px] leading-4 text-muted-foreground">{androidStorage().detail}</Text>
+                <If when={!androidStorage().granted}>
+                  <View class="flex-row">
+                    <ActionButton
+                      label="去授权"
+                      tone="primary"
+                      small
+                      onPress={openAndroidDirectoryPicker}
+                      testID="android-storage-authorize"
+                    />
+                  </View>
+                </If>
+              </View>
+            </If>
             <If
               when={shareDirs().length === 0}
               else={
@@ -829,6 +1081,14 @@ function App() {
           </Card>
         </View>
       </View>
+    );
+  }
+
+  function SharesPage() {
+    return (
+      <If when={dirPickerOpen()} else={<SharesPageContent />}>
+        <AndroidDirectoryPicker />
+      </If>
     );
   }
 

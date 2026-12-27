@@ -48,7 +48,10 @@ Android 的 libzt C API 静态库位于 `ext/nas-native/native/android-{arm64-v8
 `build.rs` 会按 Rust 目标架构链接并启用真实的 ZeroTier 传输实现（源码与构建说明见
 `ext/nas-native/native/README.md`）。当前已验证 arm64-v8a 与 armeabi-v7a 双 ABI APK 的 libzt 编译与链接；
 Android mDNS 启停时会通过 JNI 获取 `WifiManager.MulticastLock`，`nsh.json` 已声明
-`ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE`。Android SMB 后端与后台前台服务仍未接入。
+`ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE`。Android 的“添加分享目录”使用应用内目录浏览器：
+需要在系统设置中为本应用开启 `MANAGE_EXTERNAL_STORAGE`（所有文件访问），授权后直接共享原目录，
+不经过 NSH 的复制式 SAF 选择器。目录浏览器会在“存储位置”中列出内部存储和已挂载的 SD 卡等外置卷
+（`/storage/*`），可跨卷直接选择目录。Android SMB 后端与后台前台服务仍未接入。
 
 首次拉取 Rust 依赖或打包需要网络。本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io；构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
 

@@ -16,7 +16,7 @@
     "quitMode": "explicit"
   },
   "android": {
-    "permissions": ["ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE"]
+    "permissions": ["ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE", "MANAGE_EXTERNAL_STORAGE"]
   },
   "dependencies": {
     "nas-native": {

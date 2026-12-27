@@ -11,6 +11,8 @@ export function ActionButton(props: {
   small?: boolean;
   testID?: string;
   accessibilityLabel?: string;
+  align?: "start" | "center";
+  class?: string;
 }) {
   const tone = () => props.tone ?? "secondary";
   const colorClass = () => {
@@ -37,10 +39,12 @@ export function ActionButton(props: {
       }}
       activeStyle={{ opacity: 0.72 }}
       class={
-        "flex-row items-center justify-center gap-2 rounded-lg border " +
+        "flex-row items-center gap-2 rounded-lg border " +
+        (props.align === "start" ? "justify-start " : "justify-center ") +
         (props.small ? "px-2.5 py-1.5 " : "px-3.5 py-2.5 ") +
         (props.disabled ? "opacity-40 " : "") +
-        colorClass()
+        colorClass() +
+        (props.class ? ` ${props.class}` : "")
       }
     >
       <Text

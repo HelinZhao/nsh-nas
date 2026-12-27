@@ -141,6 +141,7 @@ pub struct FtpServer {
     stop: Arc<AtomicBool>,
     #[allow(dead_code)]
     bind_addr: SocketAddr,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl FtpServer {
@@ -149,9 +150,12 @@ impl FtpServer {
         self.bind_addr
     }
 
-    /// 请求停止服务（异步：accept 循环会在下一个 200ms 周期退出）。
+    /// 停止服务并等待监听线程退出，保证端口在重启前已经释放。
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.thread.lock().unwrap().take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -279,7 +283,7 @@ pub fn start(opts: FtpOptions, on_log: Arc<LogFn>) -> Result<FtpServer, String> 
     let bind_inner = bind_addr;
 
         let ftps = opts.tls.is_some();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("nsh-ftp-server".to_owned())
             .spawn(move || {
             on_log(&format!(
@@ -321,7 +325,11 @@ pub fn start(opts: FtpOptions, on_log: Arc<LogFn>) -> Result<FtpServer, String> 
         })
         .map_err(|e| format!("启动服务线程失败: {e}"))?;
 
-    Ok(FtpServer { stop, bind_addr: bind_inner })
+    Ok(FtpServer {
+        stop,
+        bind_addr: bind_inner,
+        thread: Mutex::new(Some(thread)),
+    })
 }
 
 /// 处理一个客户端会话（物理网与虚拟网共用，支持在会话中升级到 FTPS）。
@@ -986,6 +994,29 @@ mod tests {
         assert!(got_start, "应收到启动日志");
 
         server.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ftp_restart_releases_port_immediately_after_stop() {
+        let dir = std::env::temp_dir().join("nsh-nas-ftp-restart-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let opts = FtpOptions {
+            port,
+            share_dirs: vec![dir.clone()],
+            username: String::new(),
+            password: String::new(),
+            tls: None,
+        };
+        let log: Arc<LogFn> = Arc::new(|_: &str| {});
+        let first = start(opts.clone(), log.clone()).expect("首次启动 FTP 应成功");
+        first.stop();
+        let second = start(opts, log).expect("停止后应能立即在同一端口重启 FTP");
+        second.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

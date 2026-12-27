@@ -2,6 +2,7 @@
 //! 服务运行在后台线程；TSX 通过定时器调用 `poll_events` 拉取事件。
 
 mod config;
+mod android_storage;
 mod discovery;
 mod ftp;
 mod ftps;
@@ -85,6 +86,39 @@ pub struct EventJs {
 pub struct IfaceJs {
     pub name: String,
     pub ip: String,
+}
+
+/// Android 直接共享存储的权限状态（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AndroidStorageStatusJs {
+    pub supported: bool,
+    pub granted: bool,
+    pub root: String,
+    pub detail: String,
+    pub volumes: Vec<AndroidStorageVolumeJs>,
+}
+
+/// Android 共享存储卷（内部存储 / SD 卡等，TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AndroidStorageVolumeJs {
+    pub path: String,
+    pub label: String,
+    pub removable: bool,
+}
+
+/// Android 目录项（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AndroidDirEntryJs {
+    pub name: String,
+    pub path: String,
+}
+
+/// Android 当前目录及子目录列表（TSX 对象）。
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct AndroidDirectoryJs {
+    pub path: String,
+    pub parent: String,
+    pub entries: Vec<AndroidDirEntryJs>,
 }
 
 /// ZeroTier 状态（TSX 对象）。
@@ -309,6 +343,21 @@ impl Nas {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// Android：所有文件访问权限状态与共享存储根目录。
+    pub fn android_storage_status() -> AndroidStorageStatusJs {
+        android_storage::status()
+    }
+
+    /// Android：打开本应用的“所有文件访问”系统设置页。
+    pub fn open_android_storage_settings() -> Result<(), String> {
+        android_storage::open_settings()
+    }
+
+    /// Android：列出共享存储中的直接子目录；空路径表示根目录。
+    pub fn list_android_directories(path: String) -> Result<AndroidDirectoryJs, String> {
+        android_storage::list_directories(&path)
     }
 
     /// 添加一个分享目录（自动去重、保存配置；若 FTP 正在运行需重启生效）。
