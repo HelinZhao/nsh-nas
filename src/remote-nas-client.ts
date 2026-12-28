@@ -35,6 +35,7 @@ function emptyState(): RemoteState {
       backgroundMode: false,
       ftpsEnabled: false,
       smbTempAccount: false,
+      smbPort: 445,
       webdavEnabled: false,
       webdavPort: 8080,
       adminEnabled: false,
@@ -47,6 +48,7 @@ function emptyState(): RemoteState {
       admin: false,
       serviceRunning: false,
       shares: [],
+      userspace: false,
       tempAccountEnabled: false,
       tempAccountActive: false,
       tempAccountUsername: "",
@@ -279,6 +281,9 @@ export class RemoteNasClient implements NasClient {
   }
   setSmb(enabled: boolean): void {
     this.call("setSmb", [enabled]);
+  }
+  setSmbPort(port: number): void {
+    this.call("setSmbPort", [port]);
   }
   setSmbTempAccount(enabled: boolean): void {
     this.call("setSmbTempAccount", [enabled]);

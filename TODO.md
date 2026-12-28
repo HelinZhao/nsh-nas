@@ -1,9 +1,12 @@
 # TODO — NSH NAS 后续待办
 
-## 当前工作区状态（未提交，待验收）
-- M6（UAC `Application.quit()` 修复）、WebDAV（含 `GET /` 根路径索引修复）、9993 端口检测换 19993、Android SMB 文案修正。
-- `nsh test` 34/34 已通过（用户本机）；Windows 打包由用户本机执行。
-- 按用户规则：**不自动提交 / 推送**，验收后由用户明确指示。
+## Android 用户态 SMB 本轮进度（2026-12-29）
+- P0-P3 已完成：`smb-server 0.12.2` + tokio 独立线程，Android 用户态 SMB2/3 默认 1445，
+  复用用户名/密码（留空匿名不可用，界面会提示去“安全”页设置），可改端口，状态/配置/远程管理字段已接入。
+- 改密码后统一重启已运行的 FTP、WebDAV、Android SMB 及其 ZeroTier 代理；不重启 mDNS/ZeroTier 节点。
+- arm64-v8a 真机验证：SMB 3.1.1 / AES-CMAC 签名，列出 shares、Games、Music；
+  `shares` 完成写入→读回→删除；改密码自动重启后旧密码拒绝、新密码成功。
+- 最终 arm64-v8a + armeabi-v7a 双 ABI APK 已构建；仍待 ZeroTier 虚拟网 SMB 真机验证（含虚拟 IP:445 代理）与 x86_64 目标打包。
 
 ---
 
@@ -29,7 +32,7 @@
 
 ### 实施步骤（按优先级，POC 先行）
 
-- [ ] **P0 最小 POC：验证 `smb-server` 在 Android 目标能编译、能起服务**
+- [x] **P0 最小 POC：验证 `smb-server` 在 Android 目标能编译、能起服务**
   - 联网拉依赖：`cd ext/nas-native && cargo add smb-server`（当前离线缓存无此 crate，需联网）
   - 确认 MSRV：`smb-server 0.12.2` 要求 `rust_version = 1.95`、`edition = 2024`；核对 Android 构建的 rustc 版本是否 ≥ 1.95
   - 交叉编译检查（3 个 ABI 至少先过 arm64-v8a）：
@@ -41,17 +44,17 @@
   - 若 `cap-std`/`rustix`/`tokio` 在 Android 目标编译失败，评估改用 `smb-server` 的 pluggable backend（自定义后端对接 `android_storage`），或降级方案
   - **这一步通过才继续往下做**，否则及时止损
 
-- [ ] **P1 配置项与后端**
+- [x] **P1 配置项与后端**
   - `config.rs` 加 `smb_port: u16`（默认 445，Android 建议 1445）、`smb_password` 或复用现有 `username`/`password` 作为 SMB 凭据
   - 新增 `src/smb_userspace.rs`（`#[cfg(target_os = "android")]`）：用 tokio runtime 包 `smb-server`，把 `share_dirs` 映射为 `Share`，绑定 `0.0.0.0:<smb_port>`
   - 生命周期：与现有 `smb::apply` / `clear` 对齐，纳入 `service.rs` 的 `set_smb` / `apply_config` / `shutdown`
   - Windows 端继续用系统 `LanmanServer`（`smb.rs` 不动），Android 端用用户态后端
 
-- [ ] **P2 虚拟网打通**
+- [x] **P2 虚拟网打通**
   - `service.rs::sync_zt_smb` 里 `zt::start_smb_proxy(net_id, cfg.smb_port, ...)`（当前硬编码 445，改为读配置）
   - 注意 `zt.rs::start_smb_proxy` 虚拟 IP 侧监听端口 445 可保留（对端客户端默认连 445），本机转发目标改为 `<smb_port>`
 
-- [ ] **P3 界面与提示**
+- [x] **P3 界面与提示**
   - `App.tsx` SMB 开关 Android 分支：去掉 `disabled={isAndroid}`，改为真实可开启
   - 加 SMB 端口输入（类似 WebDAV 端口），Android 下给提示：「免 root 用高位端口（如 1445）；1024 内端口需 root；Windows 资源管理器默认连 445，非标端口需客户端指定」
   - `App.test.tsx` 补 Android SMB 开启与端口测试

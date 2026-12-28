@@ -35,6 +35,7 @@ export interface ConfigJs {
   backgroundMode: boolean;
   ftpsEnabled: boolean;
   smbTempAccount: boolean;
+  smbPort: number;
   webdavEnabled: boolean;
   webdavPort: number;
   adminEnabled: boolean;
@@ -60,6 +61,7 @@ export interface SmbStatusJs {
   admin: boolean;
   serviceRunning: boolean;
   shares: string[];
+  userspace: boolean;
   tempAccountEnabled: boolean;
   tempAccountActive: boolean;
   tempAccountUsername: string;
@@ -106,6 +108,7 @@ export interface NasClient {
   setZtNetwork(networkId: string): void;
   ztStatus(): ZtStatusJs;
   setSmb(enabled: boolean): void;
+  setSmbPort(port: number): void;
   setSmbTempAccount(enabled: boolean): void;
   cleanupSmbAccountOnQuit(): void;
   elevateAndEnableSmb(): void;

@@ -31,3 +31,5 @@ time = "0.3.55"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
 ndk-context = "0.1.1"
+smb-server = { version = "=0.12.2", default-features = false, features = ["localfs"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "net", "time", "sync"] }

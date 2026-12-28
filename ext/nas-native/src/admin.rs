@@ -184,6 +184,7 @@ fn config_json() -> Value {
         "backgroundMode": c.background_mode,
         "ftpsEnabled": c.ftps_enabled,
         "smbTempAccount": c.smb_temp_account,
+        "smbPort": c.smb_port,
         "webdavEnabled": c.webdav_enabled,
         "webdavPort": c.webdav_port,
         "adminEnabled": c.admin_enabled,
@@ -212,6 +213,22 @@ fn zt_status_json() -> Value {
 }
 
 fn smb_status_json() -> Value {
+    #[cfg(target_os = "android")]
+    {
+        let (running, shares) = crate::manager().smb_userspace_status();
+        return json!({
+            "admin": false,
+            "serviceRunning": running,
+            "shares": shares,
+            "tempAccountEnabled": false,
+            "tempAccountActive": false,
+            "tempAccountUsername": "",
+            "tempAccountPassword": "",
+            "userspace": true,
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let cfg = crate::manager().config();
     let creds = crate::smb_account::active();
     json!({
@@ -222,7 +239,9 @@ fn smb_status_json() -> Value {
         "tempAccountActive": creds.is_some(),
         "tempAccountUsername": creds.as_ref().map(|c| c.username.clone()).unwrap_or_default(),
         "tempAccountPassword": creds.as_ref().map(|c| c.password.clone()).unwrap_or_default(),
+        "userspace": false,
     })
+    }
 }
 
 fn ftps_info_json() -> Value {
@@ -328,6 +347,7 @@ fn handle_call(body: &[u8], log: &LogFn) -> Response {
         "setWebdav" => mgr.set_webdav(arg_bool(args, 0)?).map(|_| json!(null)),
         "setWebdavPort" => mgr.set_webdav_port(arg_u16(args, 0)?).map(|_| json!(null)),
         "setSmb" => mgr.set_smb(arg_bool(args, 0)?).map(|_| json!(null)),
+        "setSmbPort" => mgr.set_smb_port(arg_u16(args, 0)?).map(|_| json!(null)),
         "setSmbTempAccount" => mgr.set_smb_temp_account(arg_bool(args, 0)?).map(|_| json!(null)),
         "setPassword" => mgr.set_password(arg_str(args, 0)?, arg_str(args, 1)?).map(|_| json!(null)),
         "setZtNetwork" => mgr.set_zt_network(arg_str(args, 0)?).map(|_| json!(null)),
@@ -441,7 +461,7 @@ mod tests {
         let resp = serve_static("/", &dir);
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, b"<h1>UI</h1>");
-        assert!(String::from_utf8_lossy(&resp.headers.iter().find(|(k, _)| k == "Content-Type").unwrap().1).contains("text/html"));
+        assert!(String::from_utf8_lossy(resp.headers.iter().find(|(k, _)| k == "Content-Type").unwrap().1.as_bytes()).contains("text/html"));
 
         let resp = serve_static("/bundle.js", &dir);
         assert_eq!(resp.status, 200);

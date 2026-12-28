@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 
 /// FTP 服务端口（非特权端口，全平台无需管理员权限）。
 pub const DEFAULT_FTP_PORT: u16 = 2121;
+/// Windows 系统 SMB 端口。
+pub const DEFAULT_SMB_PORT: u16 = 445;
+/// Android 用户态 SMB 的非特权默认端口（免 Root）。
+pub const ANDROID_SMB_PORT: u16 = 1445;
 pub const DEFAULT_WEBDAV_PORT: u16 = 8080;
 /// 远程管理 HTTP 服务端口（默认 8088，与 WebDAV 8080 区分）。
 pub const DEFAULT_ADMIN_PORT: u16 = 8088;
@@ -79,6 +83,9 @@ pub struct Config {
     /// SMB 开启时同时创建仅限分享目录的 Windows 临时专用账号。
     #[serde(default)]
     pub smb_temp_account: bool,
+    /// SMB 监听端口；Windows 系统 SMB 固定 445，Android 用户态 SMB 默认 1445。
+    #[serde(default = "default_smb_port")]
+    pub smb_port: u16,
     /// 是否启用 WebDAV 服务。
     #[serde(default)]
     pub webdav_enabled: bool,
@@ -104,6 +111,14 @@ fn default_admin_port() -> u16 {
     DEFAULT_ADMIN_PORT
 }
 
+pub fn default_smb_port() -> u16 {
+    if cfg!(target_os = "android") {
+        ANDROID_SMB_PORT
+    } else {
+        DEFAULT_SMB_PORT
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let share = default_share_dir();
@@ -122,6 +137,7 @@ impl Default for Config {
             background_mode: false,
             ftps_enabled: false,
             smb_temp_account: false,
+            smb_port: default_smb_port(),
             webdav_enabled: false,
             webdav_port: DEFAULT_WEBDAV_PORT,
             admin_enabled: false,

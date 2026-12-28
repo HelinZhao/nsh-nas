@@ -137,7 +137,10 @@ test("background mode keeps services alive after closing the window", async () =
 
 test("Android settings explain startup limits without Windows-only controls", async () => {
   const app = await open("./App.tsx", { locale: "zh-CN", platform: "android" });
-  expect(app.texts().some((text) => text.includes("Android 无系统 SMB 服务端"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("免 Root 用户态 SMB"))).toBe(true);
+  await app.press("role:button[分享目录]");
+  expect(app.texts()).toContain("SMB 端口");
+  expect(app.texts()).toContain("保存 SMB 端口");
   await app.press("role:button[设置]");
   expect(app.texts()).toContain("Android 的进程与启动由系统管理");
   expect(app.texts().some((text) => text.includes("Android 版暂不支持开机自启动"))).toBe(true);

@@ -77,7 +77,7 @@ const tabs: { key: TabKey; label: string; glyph: string; title: string; subtitle
     label: "安全",
     glyph: "◇",
     title: "访问安全",
-    subtitle: "FTP 访问凭据、FTPS 加密与 Windows SMB 权限说明",
+    subtitle: "FTP 访问凭据、FTPS 加密与 SMB 权限说明",
   },
   {
     key: "logs",
@@ -153,6 +153,7 @@ function App() {
   const ztStatus = signal<ZtStatusJs>(nas.ztStatus());
   const smbStatus = signal<SmbStatusJs>(nas.smbStatus());
   const smbOn = signal(cfg().smbEnabled);
+  const smbPort = signal(cfg().smbPort);
   const smbTempOn = signal(cfg().smbTempAccount);
   const webdavOn = signal(cfg().webdavEnabled);
   const webdavPort = signal(cfg().webdavPort);
@@ -169,6 +170,7 @@ function App() {
   const autoStartError = signal("");
   const selectedLogText = signal("");
   const logsCopied = signal(false);
+  const smbUserspace = () => isAndroid || smbStatus().userspace;
   let mainWindow: WindowRef | null = null;
   let logSelectRef: ViewRef | null = null;
   let logScrollRef: ScrollRef | null = null;
@@ -194,6 +196,9 @@ function App() {
   // 恢复服务状态（按配置启动 FTP / mDNS / ZeroTier）。
   try {
     nas.restore();
+    const restoredSmb = nas.smbStatus();
+    smbStatus.set(restoredSmb);
+    if (restoredSmb.userspace) smbOn.set(restoredSmb.serviceRunning);
   } catch (e) {
     logs.update((l) => [...l, `恢复服务失败: ${String(e)}`].slice(-100));
   }
@@ -294,7 +299,9 @@ function App() {
       }
     }
     ztStatus.set(nas.ztStatus());
-    smbStatus.set(nas.smbStatus());
+    const status = nas.smbStatus();
+    smbStatus.set(status);
+    if (status.userspace) smbOn.set(status.serviceRunning);
   }, 300);
 
   // mDNS 持续监听；每 10 秒主动重新查询一次，加速新设备或改名设备的出现。
@@ -437,6 +444,19 @@ function App() {
     } catch (e) {
       webdavPort.set(cfg().webdavPort);
       logs.update((l) => [...l, `WebDAV 端口设置失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const saveSmbPort = () => {
+    const previous = cfg().smbPort;
+    try {
+      nas.setSmbPort(smbPort());
+      smbPort.set(nas.config().smbPort);
+      smbStatus.set(nas.smbStatus());
+      logs.update((l) => [...l, `SMB 端口已设为 ${smbPort()}${smbOn() ? "，服务已重启" : ""}`].slice(-100));
+    } catch (e) {
+      smbPort.set(previous);
+      logs.update((l) => [...l, `SMB 端口设置失败: ${String(e)}`].slice(-100));
     }
   };
 
@@ -614,9 +634,10 @@ function App() {
   const savePassword = () => {
     try {
       nas.setPassword(username(), password());
-      restartFtpIfRunning();
       const msg = username() ? "访问密码已设置" : "已切换为匿名访问";
-      logs.update((l) => [...l, msg].slice(-100));
+      logs.update((l) =>
+        [...l, msg, "已自动重启正在运行的协议服务（FTP / WebDAV / SMB / 远程管理）以使用新凭据"].slice(-100),
+      );
     } catch (e) {
       logs.update((l) => [...l, `保存密码失败: ${String(e)}`].slice(-100));
     }
@@ -633,7 +654,19 @@ function App() {
   };
 
   const toggleSmb = async (checked: boolean) => {
-    if (checked && !smbStatus().admin) {
+    if (checked && isAndroid && (!username().trim() || !password())) {
+      const res = await AlertDialog.show({
+        title: "需要 SMB 访问凭据",
+        description: "Android 用户态 SMB 需要用户名和密码。请先在“安全”页设置访问用户名和密码，再开启 SMB。",
+        actions: [
+          { id: "settings", label: "去设置", role: "default" },
+          { id: "cancel", label: "取消", role: "cancel" },
+        ],
+      });
+      if (res.action === "settings") tab.set("security");
+      return;
+    }
+    if (checked && !smbUserspace() && !smbStatus().admin) {
       // Windows 无法原地提权：弹确认框，用户同意后通过 UAC 以管理员身份重启应用。
       const res = await AlertDialog.show({
         title: "需要管理员权限",
@@ -881,8 +914,8 @@ function App() {
                 <ToggleRow
                   title="SMB 文件共享"
                   description={
-                    isAndroid
-                      ? "Android 无系统 SMB 服务端，免 Root 共享请用 WebDAV"
+                    smbUserspace()
+                      ? `${smbOn() && smbStatus().serviceRunning ? "用户态 SMB 运行中" : "免 Root 用户态 SMB"} · 端口 ${smbPort()} · ${smbStatus().shares.length} 个共享`
                       : !smbStatus().serviceRunning
                         ? "系统 SMB 服务未运行"
                         : !smbStatus().admin
@@ -890,7 +923,6 @@ function App() {
                           : `${smbStatus().shares.length} 个共享 · 物理网 + ZeroTier`
                   }
                   checked={smbOn()}
-                  disabled={isAndroid}
                   onChange={toggleSmb}
                   testID="smb-toggle"
                 />
@@ -915,6 +947,9 @@ function App() {
                 <KeyValue label="认证方式" value={username() ? `账号 ${username()}` : password() ? "密码访问" : "匿名访问"} />
                 <KeyValue label="传输加密" value={ftpsOn() ? "FTPS · 强制 TLS" : "明文 FTP"} />
                 <KeyValue label="SMB 共享" value={smbOn() ? `${smbStatus().shares.length} 个共享` : "未开启"} />
+                <If when={smbUserspace()}>
+                  <KeyValue label="SMB 地址" value={`smb://${primaryIp()}:${smbPort()}`} mono />
+                </If>
                 <KeyValue label="WebDAV 地址" value={`${ftpsOn() ? "https" : "http"}://${primaryIp()}:${webdavPort()}`} mono />
               </View>
               <View class="flex-row flex-wrap gap-2">
@@ -1143,6 +1178,30 @@ function App() {
             <Field label="实例名称">
               <TextInput value={cfg().instanceName} onChange={() => {}} editable={false} accessibilityLabel="实例名称" />
             </Field>
+            <If when={smbUserspace()}>
+              <Field label="SMB 端口" hint="Android 用户态 SMB 默认 1445；1024 以下端口需要 Root">
+                <TextInput
+                  value={String(smbPort())}
+                  onChange={(v) => smbPort.set(Number(v) || 0)}
+                  accessibilityLabel="SMB 端口"
+                  testID="smb-port-input"
+                />
+              </Field>
+              <View class="flex-row flex-wrap gap-2">
+                <ActionButton
+                  label="保存 SMB 端口"
+                  small
+                  tone="primary"
+                  onPress={saveSmbPort}
+                  testID="save-smb-port"
+                />
+              </View>
+              <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+                <Text class="text-[11px] leading-5 text-muted-foreground">
+                  Android 使用内置纯 Rust SMB2/3 服务端，免 Root 默认监听 1445。需先在“安全”页设置访问用户名和密码。Windows 资源管理器不能直接连接非 445 端口，请在支持指定端口的客户端中填写上方 SMB 地址。
+                </Text>
+              </View>
+            </If>
             <Field label="WebDAV 端口" hint="1-65535，修改后立即生效">
               <TextInput
                 value={String(webdavPort())}
@@ -1317,6 +1376,30 @@ function App() {
           </View>
 
           <View style={{ flex: 1, minWidth: 300 }}>
+            <If when={smbUserspace()}>
+              <Card class="flex-1">
+                <SectionTitle title="SMB 权限" subtitle="Android 用户态 SMB2/3" />
+                <View class="gap-2.5 rounded-xl border border-border bg-secondary/35 px-3 py-3">
+                  <Text class="text-xs leading-5 text-muted-foreground">
+                    Android 使用内置用户态 SMB2/3 服务端，无需 Root，默认监听 1445。共享目录可直接读写；访问用户名和密码与 FTP/WebDAV 共用，需先在“安全”页设置用户名和密码后才能开启 SMB。
+                  </Text>
+                  <View class="flex-row flex-wrap gap-2">
+                    <Tag label={smbOn() ? "SMB 已开启" : "SMB 未开启"} tone={smbOn() ? "ok" : "neutral"} />
+                    <Tag label={`用户态 SMB :${smbPort()}`} tone="info" />
+                  </View>
+                  <KeyValue
+                    label="访问认证"
+                    value={username() && password() ? `账号 ${username()}` : "未设置（需用户名和密码）"}
+                  />
+                </View>
+                <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+                  <Text class="text-[11px] leading-5 text-muted-foreground">
+                    Windows 资源管理器默认连接 445 端口，不能直接访问非标准端口；请使用支持指定端口的 SMB 客户端连接 smb://{primaryIp()}:{smbPort()}。使用 1024 以下端口需要 Root；Android 不使用 Windows 临时专用账号。
+                  </Text>
+                </View>
+              </Card>
+            </If>
+            <If when={!smbUserspace()}>
             <Card class="flex-1">
               <SectionTitle title="SMB 权限" subtitle="Windows 账号与临时专用账号" />
               <View class="gap-2.5 rounded-xl border border-border bg-secondary/35 px-3 py-3">
@@ -1387,6 +1470,7 @@ function App() {
                 关闭 SMB、退出应用或下次启动时会自动删除账号并撤销专用目录权限；异常强退的残留会在下次管理员启动时回收。应用不会把临时密码写入磁盘。
               </Text>
             </Card>
+            </If>
           </View>
         </View>
 

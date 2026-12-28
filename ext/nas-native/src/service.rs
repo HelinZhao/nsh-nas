@@ -51,6 +51,7 @@ struct Inner {
     zt_ftp: Option<ZtFtpService>,
     zt_webdav: Option<ZtFtpService>,
     zt_smb: Option<ZtFtpService>,
+    smb_userspace: Option<crate::smb_userspace::SmbUserspaceServer>,
     zt_net_id: Option<u64>,
     discovery: Option<Discovery>,
     multicast: Option<crate::multicast::MulticastLock>,
@@ -71,6 +72,7 @@ impl ServiceManager {
                 zt_ftp: None,
                 zt_webdav: None,
                 zt_smb: None,
+                smb_userspace: None,
                 zt_net_id: None,
                 discovery: None,
                 multicast: None,
@@ -179,11 +181,61 @@ impl ServiceManager {
         let log = move |msg: &str| {
             let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
         };
-        match zt::start_smb_proxy(net_id, 445, Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(log)) {
+        let local_port = inner.config.smb_port;
+        match zt::start_smb_proxy(net_id, local_port, Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(log)) {
             Ok(svc) => inner.zt_smb = Some(svc),
             Err(e) => {
                 let _ = tx.send(AppEvent::Log(format!("虚拟网 SMB 代理启动失败: {e}")));
             }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn start_smb_userspace(
+        inner: &mut Inner,
+        cfg: &Config,
+        tx: &std::sync::mpsc::Sender<AppEvent>,
+    ) -> Result<(), String> {
+        if inner.smb_userspace.as_ref().is_some_and(|server| server.is_running()) {
+            return Ok(());
+        }
+        Self::stop_smb_userspace(inner);
+        if cfg.smb_port == 0 {
+            return Err("SMB 端口必须在 1-65535 之间".to_owned());
+        }
+        let dirs = cfg.effective_dirs();
+        if dirs.is_empty() {
+            return Err("至少需要一个分享目录".to_owned());
+        }
+        let log_tx = tx.clone();
+        let log: Arc<crate::ftp::LogFn> = Arc::new(move |msg: &str| {
+            let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
+        });
+        let server = crate::smb_userspace::start(
+            cfg.smb_port,
+            &dirs,
+            &cfg.username,
+            &cfg.password,
+            log,
+        )?;
+        inner.smb_userspace = Some(server);
+        Ok(())
+    }
+
+    #[cfg(target_os = "android")]
+    fn stop_smb_userspace(inner: &mut Inner) {
+        if let Some(mut server) = inner.smb_userspace.take() {
+            server.stop();
+        }
+    }
+
+    /// Android 用户态 SMB 是否运行及共享名称（用于状态展示与日志）。
+    #[cfg(target_os = "android")]
+    pub fn smb_userspace_status(&self) -> (bool, Vec<String>) {
+        let inner = self.inner.lock().unwrap();
+        match inner.smb_userspace.as_ref() {
+            Some(server) if server.is_running() => (true, server.shares.clone()),
+            _ => (false, Vec::new()),
         }
     }
 
@@ -404,10 +456,29 @@ impl ServiceManager {
         Ok(())
     }
 
-    /// 开启/关闭 Windows SMB 共享，并同步虚拟网 SMB 代理。
+    /// 开启/关闭 SMB 共享，并同步虚拟网 SMB 代理。
+    /// Windows 使用系统 SMB，Android 使用内置用户态 SMB 服务端。
     pub fn set_smb(&self, enabled: bool) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
         let mut cfg = inner.config.clone();
+        #[cfg(target_os = "android")]
+        {
+            if enabled {
+                Self::start_smb_userspace(&mut inner, &cfg, &self.tx)?;
+                cfg.smb_enabled = true;
+                cfg.smb_temp_account = false;
+            } else {
+                Self::stop_smb_userspace(&mut inner);
+                cfg.smb_enabled = false;
+                cfg.smb_temp_account = false;
+            }
+            cfg.save()?;
+            inner.config = cfg;
+            Self::sync_zt_smb(&mut inner, &self.tx);
+            return Ok(());
+        }
+        #[cfg(not(target_os = "android"))]
+        {
         if enabled {
             let dirs = cfg.effective_dirs();
             crate::smb::apply(&dirs)?;
@@ -438,6 +509,7 @@ impl ServiceManager {
         inner.config = cfg;
         Self::sync_zt_smb(&mut inner, &self.tx);
         Ok(())
+        }
     }
 
     /// ZeroTier 状态：(在线, 节点 ID, 当前网络 ID, 虚拟 IP)。
@@ -465,7 +537,7 @@ impl ServiceManager {
         let mut discovery = Discovery::new(inner.disc_tx.clone())?;
         let cfg = inner.config.clone();
         let ip = netif::primary_ip().unwrap_or_else(|| "127.0.0.1".to_owned());
-        discovery.register(&cfg.instance_name, &ip, cfg.ftp_port, 445)?;
+        discovery.register(&cfg.instance_name, &ip, cfg.ftp_port, cfg.smb_port)?;
         discovery.browse()?;
         inner.discovery = Some(discovery);
         inner.multicast = Some(multicast);
@@ -523,6 +595,30 @@ impl ServiceManager {
             self.stop_mdns();
         }
         // SMB：按配置恢复（未提权时仅记录提示，不阻断 FTP/mDNS）。
+        #[cfg(target_os = "android")]
+        {
+            let running = self
+                .inner
+                .lock()
+                .unwrap()
+                .smb_userspace
+                .as_ref()
+                .is_some_and(|server| server.is_running());
+            if cfg.smb_enabled && !running {
+                let mut inner = self.inner.lock().unwrap();
+                let cfg_owned = inner.config.clone();
+                if let Err(e) = Self::start_smb_userspace(&mut inner, &cfg_owned, &self.tx) {
+                    let _ = self
+                        .tx
+                        .send(AppEvent::Log(format!("Android SMB 共享未启用: {e}")));
+                }
+            } else if !cfg.smb_enabled && running {
+                let mut inner = self.inner.lock().unwrap();
+                Self::stop_smb_userspace(&mut inner);
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
         if cfg.smb_enabled {
             let dirs = cfg.effective_dirs();
             match crate::smb::apply(&dirs) {
@@ -558,6 +654,7 @@ impl ServiceManager {
             let _ = self.tx.send(AppEvent::Log(format!(
                 "清理旧 SMB 临时账号失败: {e}"
             )));
+        }
         }
         // 远程管理服务：按配置恢复（未设置凭据时仅记录提示，不阻断其他服务）。
         if cfg.admin_enabled && self.inner.lock().unwrap().admin.is_none() {
@@ -662,17 +759,57 @@ impl ServiceManager {
         cfg.username = username;
         cfg.password = password;
         self.set_config(cfg.clone())?;
+        let mut errors = Vec::new();
+        // 所有协议的凭据都在启动时快照；改密码后统一重启已运行的服务，包含各自 ZT 代理。
         // 管理服务的凭据在启动时快照，密码变更后需重启以生效。
         if cfg.admin_enabled {
-            self.set_admin(false)?;
-            if cfg.username.is_empty() && cfg.password.is_empty() {
-                cfg.admin_enabled = false;
-                self.set_config(cfg)?;
-            } else {
-                self.set_admin(true)?;
+            match self.set_admin(false) {
+                Ok(()) => {
+                    if cfg.username.is_empty() && cfg.password.is_empty() {
+                        cfg.admin_enabled = false;
+                        if let Err(e) = self.set_config(cfg.clone()) {
+                            errors.push(format!("保存远程管理关闭状态失败: {e}"));
+                        }
+                    } else if let Err(e) = self.set_admin(true) {
+                        errors.push(format!("远程管理重启失败: {e}"));
+                    }
+                }
+                Err(e) => errors.push(format!("远程管理停止失败: {e}")),
             }
         }
-        Ok(())
+        if cfg.ftp_enabled {
+            self.stop_ftp();
+            if let Err(e) = self.start_ftp() {
+                errors.push(format!("FTP 重启失败: {e}"));
+            }
+        }
+        if cfg.webdav_enabled
+            && let Err(e) = self
+                .set_webdav(false)
+                .and_then(|_| self.set_webdav(true))
+        {
+            errors.push(format!("WebDAV 重启失败: {e}"));
+        }
+        // Android 用户态 SMB 的用户表在启动时快照；凭据变化后立即按新配置重启。
+        #[cfg(target_os = "android")]
+        if cfg.smb_enabled {
+            let mut inner = self.inner.lock().unwrap();
+            Self::stop_smb_userspace(&mut inner);
+            match Self::start_smb_userspace(&mut inner, &cfg, &self.tx) {
+                Ok(()) => {
+                    if let Some(svc) = inner.zt_smb.take() {
+                        svc.stop();
+                    }
+                    Self::sync_zt_smb(&mut inner, &self.tx);
+                }
+                Err(e) => errors.push(format!("Android SMB 重启失败: {e}")),
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     /// 设置 WebDAV 监听端口（1-65535），运行中自动重启生效。
@@ -690,8 +827,60 @@ impl ServiceManager {
         Ok(())
     }
 
+    /// Android 用户态 SMB 监听端口；开启时安全地重启服务与虚拟网代理。
+    #[cfg(target_os = "android")]
+    pub fn set_smb_port(&self, port: u16) -> Result<(), String> {
+        if port == 0 {
+            return Err("端口需在 1-65535 之间".into());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let old_cfg = inner.config.clone();
+        if old_cfg.smb_port == port {
+            return Ok(());
+        }
+        let mut new_cfg = old_cfg.clone();
+        new_cfg.smb_port = port;
+        let was_enabled = new_cfg.smb_enabled;
+        if was_enabled {
+            Self::stop_smb_userspace(&mut inner);
+        }
+        if let Err(e) = new_cfg.save() {
+            if was_enabled {
+                let _ = Self::start_smb_userspace(&mut inner, &old_cfg, &self.tx);
+            }
+            return Err(e);
+        }
+        inner.config = new_cfg.clone();
+        if was_enabled {
+            if let Err(e) = Self::start_smb_userspace(&mut inner, &new_cfg, &self.tx) {
+                inner.config = old_cfg.clone();
+                let _ = old_cfg.save();
+                if let Err(re) = Self::start_smb_userspace(&mut inner, &old_cfg, &self.tx) {
+                    let _ = self.tx.send(AppEvent::Log(format!(
+                        "SMB 端口回滚后重启失败: {re}"
+                    )));
+                }
+                return Err(e);
+            }
+        }
+        if let Some(svc) = inner.zt_smb.take() {
+            svc.stop();
+        }
+        Self::sync_zt_smb(&mut inner, &self.tx);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn set_smb_port(&self, _port: u16) -> Result<(), String> {
+        Err("Windows 系统 SMB 固定使用 445，端口设置仅适用于 Android 用户态 SMB".to_owned())
+    }
+
     /// 开启/关闭本次会话的 SMB 临时专用账号。
     pub fn set_smb_temp_account(&self, enabled: bool) -> Result<(), String> {
+        if cfg!(target_os = "android") {
+            let _ = enabled;
+            return Err("Android 用户态 SMB 不使用 Windows 临时账号；请使用共享用户名和密码".to_owned());
+        }
         let mut cfg = self.config();
         if enabled {
             if !cfg.smb_enabled {
@@ -732,6 +921,8 @@ impl ServiceManager {
         if let Some(svc) = inner.zt_smb.take() {
             svc.stop();
         }
+        #[cfg(target_os = "android")]
+        Self::stop_smb_userspace(&mut inner);
         if let Some(server) = inner.webdav.take() {
             server.stop();
         }

@@ -34,6 +34,8 @@ mod smb_account;
 #[cfg(not(target_arch = "wasm32"))]
 mod smb_proxy;
 #[cfg(not(target_arch = "wasm32"))]
+mod smb_userspace;
+#[cfg(not(target_arch = "wasm32"))]
 mod zt;
 
 use nsh_core::prelude::*;
@@ -91,6 +93,7 @@ pub struct ConfigJs {
     pub background_mode: bool,
     pub ftps_enabled: bool,
     pub smb_temp_account: bool,
+    pub smb_port: u16,
     pub webdav_enabled: bool,
     pub webdav_port: u16,
     pub admin_enabled: bool,
@@ -167,6 +170,7 @@ pub struct SmbStatusJs {
     pub admin: bool,
     pub service_running: bool,
     pub shares: Vec<String>,
+    pub userspace: bool,
     pub temp_account_enabled: bool,
     pub temp_account_active: bool,
     pub temp_account_username: String,
@@ -212,6 +216,7 @@ impl Nas {
             background_mode: c.background_mode,
             ftps_enabled: c.ftps_enabled,
             smb_temp_account: c.smb_temp_account,
+            smb_port: c.smb_port,
             webdav_enabled: c.webdav_enabled,
             webdav_port: c.webdav_port,
             admin_enabled: c.admin_enabled,
@@ -417,6 +422,11 @@ impl Nas {
         manager().set_smb_temp_account(enabled)
     }
 
+    /// 设置 Android 用户态 SMB 端口（1-65535）；开启时自动重启生效。
+    pub fn set_smb_port(port: u16) -> Result<(), String> {
+        manager().set_smb_port(port)
+    }
+
     /// 应用退出时清理 SMB 临时账号并撤销其目录权限；成功后关闭临时账号开关。
     pub fn cleanup_smb_account_on_quit() {
         manager().cleanup_smb_account_on_quit()
@@ -445,22 +455,41 @@ impl Nas {
 
     /// Windows SMB 状态（是否管理员、服务是否运行、本应用共享名）。
     pub fn smb_status() -> SmbStatusJs {
-        let cfg = manager().config();
-        let credentials = crate::smb_account::active();
-        SmbStatusJs {
-            admin: smb::is_admin(),
-            service_running: smb::service_running(),
-            shares: smb::our_shares().unwrap_or_default(),
-            temp_account_enabled: cfg.smb_temp_account,
-            temp_account_active: credentials.is_some(),
-            temp_account_username: credentials
-                .as_ref()
-                .map(|c| c.username.clone())
-                .unwrap_or_default(),
-            temp_account_password: credentials
-                .as_ref()
-                .map(|c| c.password.clone())
-                .unwrap_or_default(),
+        #[cfg(target_os = "android")]
+        {
+            let mgr = manager();
+            let (running, shares) = mgr.smb_userspace_status();
+            SmbStatusJs {
+                admin: false,
+                service_running: running,
+                shares,
+                userspace: true,
+                temp_account_enabled: false,
+                temp_account_active: false,
+                temp_account_username: String::new(),
+                temp_account_password: String::new(),
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let cfg = manager().config();
+            let credentials = crate::smb_account::active();
+            SmbStatusJs {
+                admin: smb::is_admin(),
+                service_running: smb::service_running(),
+                shares: smb::our_shares().unwrap_or_default(),
+                userspace: false,
+                temp_account_enabled: cfg.smb_temp_account,
+                temp_account_active: credentials.is_some(),
+                temp_account_username: credentials
+                    .as_ref()
+                    .map(|c| c.username.clone())
+                    .unwrap_or_default(),
+                temp_account_password: credentials
+                    .as_ref()
+                    .map(|c| c.password.clone())
+                    .unwrap_or_default(),
+            }
         }
     }
 
@@ -512,6 +541,7 @@ impl Nas {
             background_mode: false,
             ftps_enabled: false,
             smb_temp_account: false,
+            smb_port: 445,
             webdav_enabled: false,
             webdav_port: 8080,
             admin_enabled: false,
@@ -553,6 +583,7 @@ impl Nas {
     }
     pub fn set_smb(_enabled: bool) -> Result<(), String> { Ok(()) }
     pub fn set_smb_temp_account(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn set_smb_port(_port: u16) -> Result<(), String> { Ok(()) }
     pub fn cleanup_smb_account_on_quit() {}
     pub fn elevate_and_enable_smb() -> Result<(), String> { Ok(()) }
     pub fn smb_status() -> SmbStatusJs {
@@ -560,6 +591,7 @@ impl Nas {
             admin: false,
             service_running: false,
             shares: Vec::new(),
+            userspace: false,
             temp_account_enabled: false,
             temp_account_active: false,
             temp_account_username: String::new(),

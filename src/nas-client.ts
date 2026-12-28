@@ -93,6 +93,9 @@ export class LocalNasClient implements NasClient {
   setSmb(enabled: boolean): void {
     Nas.setSmb(enabled);
   }
+  setSmbPort(port: number): void {
+    Nas.setSmbPort(port);
+  }
   setSmbTempAccount(enabled: boolean): void {
     Nas.setSmbTempAccount(enabled);
   }
@@ -162,6 +165,7 @@ export const nas: NasClient = {
   setZtNetwork: (id) => active.setZtNetwork(id),
   ztStatus: () => active.ztStatus(),
   setSmb: (v) => active.setSmb(v),
+  setSmbPort: (p) => active.setSmbPort(p),
   setSmbTempAccount: (v) => active.setSmbTempAccount(v),
   cleanupSmbAccountOnQuit: () => active.cleanupSmbAccountOnQuit(),
   elevateAndEnableSmb: () => active.elevateAndEnableSmb(),
