@@ -5,6 +5,7 @@
 //! - 后台线程把事件发送到 `mpsc` channel；
 //! - UI（引擎线程）通过 `poll_events()` 非阻塞拉取事件并写入 signal。
 
+use crate::admin::{self, AdminOptions, AdminServer};
 use crate::config::Config;
 use crate::discovery::{channel, Discovery, DiscoveryEvent};
 use crate::ftp::{start as ftp_start, FtpOptions, FtpServer};
@@ -46,6 +47,7 @@ struct Inner {
     config: Config,
     ftp: Option<FtpServer>,
     webdav: Option<WebDavServer>,
+    admin: Option<AdminServer>,
     zt_ftp: Option<ZtFtpService>,
     zt_webdav: Option<ZtFtpService>,
     zt_smb: Option<ZtFtpService>,
@@ -65,6 +67,7 @@ impl ServiceManager {
                 config: Config::load(),
                 ftp: None,
                 webdav: None,
+                admin: None,
                 zt_ftp: None,
                 zt_webdav: None,
                 zt_smb: None,
@@ -299,6 +302,65 @@ impl ServiceManager {
         Ok(())
     }
 
+    /// 开启/关闭远程管理 HTTP 服务（物理网；Basic Auth 复用现有账号密码）。
+    pub fn set_admin(&self, enabled: bool) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut cfg = inner.config.clone();
+        if enabled {
+            if cfg.username.is_empty() && cfg.password.is_empty() {
+                return Err("远程管理需要登录凭据，请先在“安全”页设置访问用户名和密码".to_owned());
+            }
+            if inner.admin.is_none() {
+                let opts = AdminOptions {
+                    port: cfg.admin_port,
+                    username: cfg.username.clone(),
+                    password: cfg.password.clone(),
+                    web_dir: cfg.admin_web_dir(),
+                };
+                let log_tx = self.tx.clone();
+                let log = move |msg: &str| {
+                    let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
+                };
+                let server = admin::start(opts, Arc::new(log))?;
+                inner.admin = Some(server);
+            }
+            cfg.admin_enabled = true;
+        } else {
+            if let Some(server) = inner.admin.take() {
+                server.stop();
+            }
+            cfg.admin_enabled = false;
+        }
+        cfg.save()?;
+        inner.config = cfg;
+        Ok(())
+    }
+
+    /// 设置远程管理监听端口（1-65535），运行中会自动重启生效。
+    pub fn set_admin_port(&self, port: u16) -> Result<(), String> {
+        if port == 0 {
+            return Err("端口需在 1-65535 之间".into());
+        }
+        let mut cfg = self.config();
+        cfg.admin_port = port;
+        self.set_config(cfg.clone())?;
+        if cfg.admin_enabled {
+            self.set_admin(false)?;
+            self.set_admin(true)?;
+        }
+        Ok(())
+    }
+
+    /// 远程管理地址（`http://<本机IP>:<端口>`）；未开启时返回空串。
+    pub fn admin_url(&self) -> String {
+        let cfg = self.config();
+        if !cfg.admin_enabled {
+            return String::new();
+        }
+        let ip = netif::primary_ip().unwrap_or_else(|| "127.0.0.1".to_owned());
+        format!("http://{ip}:{}", cfg.admin_port)
+    }
+
     /// 设置 ZeroTier 网络 ID（16 位十六进制；空串表示离开）。
     pub fn set_zt_network(&self, id_str: String) -> Result<(), String> {
         let trimmed = id_str.trim().replace(['-', ' '], "");
@@ -497,6 +559,16 @@ impl ServiceManager {
                 "清理旧 SMB 临时账号失败: {e}"
             )));
         }
+        // 远程管理服务：按配置恢复（未设置凭据时仅记录提示，不阻断其他服务）。
+        if cfg.admin_enabled && self.inner.lock().unwrap().admin.is_none() {
+            if cfg.username.is_empty() && cfg.password.is_empty() {
+                let _ = self.tx.send(AppEvent::Log("远程管理未启用：请先设置访问用户名和密码".to_owned()));
+            } else if let Err(e) = self.set_admin(true) {
+                let _ = self.tx.send(AppEvent::Log(format!("远程管理启动失败: {e}")));
+            }
+        } else if !cfg.admin_enabled && self.inner.lock().unwrap().admin.is_some() {
+            let _ = self.set_admin(false);
+        }
         {
             let mut inner = self.inner.lock().unwrap();
             Self::sync_zt_smb(&mut inner, &self.tx);
@@ -515,6 +587,142 @@ impl ServiceManager {
         netif::list_interfaces()
     }
 
+    // ---- 以下为配置与服务的组合操作，供本地 native API 与远程管理 API 共用 ----
+
+    /// 设置 FTP 启停并同步虚拟网。
+    pub fn set_ftp(&self, enabled: bool) -> Result<(), String> {
+        let mgr = self;
+        let mut cfg = mgr.config();
+        cfg.ftp_enabled = enabled;
+        mgr.set_config(cfg)?;
+        if enabled {
+            mgr.start_ftp()?;
+        } else {
+            mgr.stop_ftp();
+        }
+        Ok(())
+    }
+
+    /// 设置 mDNS 启停。
+    pub fn set_mdns(&self, enabled: bool) -> Result<(), String> {
+        let mgr = self;
+        let mut cfg = mgr.config();
+        cfg.mdns_enabled = enabled;
+        mgr.set_config(cfg)?;
+        if enabled {
+            mgr.start_mdns()?;
+        } else {
+            mgr.stop_mdns();
+        }
+        Ok(())
+    }
+
+    /// 设置后台任务模式（关闭主窗口时隐藏到托盘）。
+    pub fn set_background_mode(&self, enabled: bool) -> Result<(), String> {
+        let mut cfg = self.config();
+        cfg.background_mode = enabled;
+        self.set_config(cfg)
+    }
+
+    /// 设置 FTPS 强制加密；开启前先确保自签证书可用。
+    pub fn set_ftps(&self, enabled: bool) -> Result<(), String> {
+        let mut cfg = self.config();
+        cfg.ftps_enabled = enabled;
+        if enabled {
+            ftps::server_config(&cfg)?;
+        }
+        self.set_config(cfg)
+    }
+
+    /// 添加一个分享目录（自动去重、创建目录、保存配置）。
+    pub fn add_share_dir(&self, path: String) -> Result<(), String> {
+        let mut cfg = self.config();
+        let dirs = cfg.effective_dirs();
+        if dirs.iter().any(|d| d == &path) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&path).map_err(|e| format!("无法创建目录: {e}"))?;
+        let mut dirs = dirs;
+        dirs.push(path);
+        cfg.share_dirs = dirs;
+        self.set_config(cfg)
+    }
+
+    /// 删除一个分享目录。
+    pub fn remove_share_dir(&self, path: String) -> Result<(), String> {
+        let mut cfg = self.config();
+        cfg.share_dirs.retain(|d| d != &path);
+        self.set_config(cfg)
+    }
+
+    /// 设置 FTP / WebDAV / 远程管理的访问凭据（都为空表示匿名；
+    /// 但远程管理不接受匿名，凭据清空会自动关闭管理服务）。
+    pub fn set_password(&self, username: String, password: String) -> Result<(), String> {
+        let mut cfg = self.config();
+        cfg.username = username;
+        cfg.password = password;
+        self.set_config(cfg.clone())?;
+        // 管理服务的凭据在启动时快照，密码变更后需重启以生效。
+        if cfg.admin_enabled {
+            self.set_admin(false)?;
+            if cfg.username.is_empty() && cfg.password.is_empty() {
+                cfg.admin_enabled = false;
+                self.set_config(cfg)?;
+            } else {
+                self.set_admin(true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 设置 WebDAV 监听端口（1-65535），运行中自动重启生效。
+    pub fn set_webdav_port(&self, port: u16) -> Result<(), String> {
+        if port == 0 {
+            return Err("端口需在 1-65535 之间".into());
+        }
+        let mut cfg = self.config();
+        cfg.webdav_port = port;
+        self.set_config(cfg.clone())?;
+        if cfg.webdav_enabled {
+            self.set_webdav(false)?;
+            self.set_webdav(true)?;
+        }
+        Ok(())
+    }
+
+    /// 开启/关闭本次会话的 SMB 临时专用账号。
+    pub fn set_smb_temp_account(&self, enabled: bool) -> Result<(), String> {
+        let mut cfg = self.config();
+        if enabled {
+            if !cfg.smb_enabled {
+                return Err("请先开启 SMB 文件共享，再启用临时专用账号".to_owned());
+            }
+            let dirs = cfg.effective_dirs();
+            crate::smb_account::activate(&dirs)?;
+            cfg.smb_temp_account = true;
+        } else {
+            crate::smb_account::cleanup()?;
+            cfg.smb_temp_account = false;
+        }
+        self.set_config(cfg)
+    }
+
+    /// 退出时清理 SMB 临时账号并撤销其目录权限；成功后关闭临时账号开关。
+    pub fn cleanup_smb_account_on_quit(&self) {
+        match crate::smb_account::cleanup() {
+            Ok(_) => {
+                let mut cfg = self.config();
+                if cfg.smb_temp_account {
+                    cfg.smb_temp_account = false;
+                    if let Err(e) = self.set_config(cfg) {
+                        log::warn!("退出时保存 SMB 临时账号关闭状态失败: {e}");
+                    }
+                }
+            }
+            Err(e) => log::warn!("退出时清理 SMB 临时账号失败: {e}"),
+        }
+    }
+
     /// 关闭所有服务。
     #[allow(dead_code)]
     pub fn shutdown(&self) {
@@ -529,6 +737,9 @@ impl ServiceManager {
         }
         if let Some(svc) = inner.zt_webdav.take() {
             svc.stop();
+        }
+        if let Some(server) = inner.admin.take() {
+            server.stop();
         }
     }
 }

@@ -1,0 +1,82 @@
+//! Web 远程管理登录门：浏览器打开 A 机 serve 的静态包后，先校验凭据，
+//! 成功后切换到 `RemoteNasClient` 并挂载与本机完全相同的界面。
+
+import { signal, Text, View } from "nsh";
+import { setNasClient } from "./nas-client";
+import { probeAuth, RemoteNasClient, type RemoteAuth, type RemoteConnection } from "./remote-nas-client";
+import { ActionButton, Card, Field, SectionTitle, TextInput } from "./ui";
+
+export function RemoteLogin(props: {
+  onConnection: (connection: RemoteConnection) => void;
+  onConnected: () => void;
+}) {
+  const username = signal("");
+  const password = signal("");
+  const busy = signal(false);
+  const error = signal("");
+
+  const submit = async () => {
+    if (busy()) return;
+    const auth: RemoteAuth = { username: username(), password: password() };
+    busy.set(true);
+    error.set("");
+    try {
+      const result = await probeAuth(auth);
+      if (!result.ok) {
+        error.set(result.error);
+        return;
+      }
+      const client = new RemoteNasClient(auth, props.onConnection);
+      setNasClient(client);
+      props.onConnected();
+    } catch (e) {
+      error.set(`登录失败: ${String(e)}`);
+    } finally {
+      busy.set(false);
+    }
+  };
+
+  return (
+    <View class="flex-1 items-center justify-center bg-background p-6">
+      <View style={{ width: "100%", maxWidth: 420 }}>
+        <Card>
+          <SectionTitle
+            title="远程管理 NSH NAS"
+            subtitle="输入 A 机的访问用户名和密码以管理共享服务"
+          />
+          <Field label="用户名" required>
+            <TextInput
+              value={username()}
+              onChange={(v) => username.set(v)}
+              placeholder="A 机设置的访问用户名"
+              accessibilityLabel="远程用户名"
+              onSubmit={() => void submit()}
+            />
+          </Field>
+          <Field label="密码" required>
+            <TextInput
+              value={password()}
+              onChange={(v) => password.set(v)}
+              placeholder="A 机设置的访问密码"
+              masked={true}
+              accessibilityLabel="远程密码"
+              onSubmit={() => void submit()}
+            />
+          </Field>
+          <If when={error() !== ""}>
+            <Text class="text-xs text-destructive">{error()}</Text>
+          </If>
+          <ActionButton
+            label={busy() ? "连接中…" : "连接并管理"}
+            tone="primary"
+            disabled={busy()}
+            onPress={() => void submit()}
+          />
+          <Text class="text-[11px] leading-4 text-muted-foreground">
+            凭据仅用于向 A 机发送 Basic Auth 请求，不会保存在浏览器中。
+          </Text>
+        </Card>
+      </View>
+    </View>
+  );
+}

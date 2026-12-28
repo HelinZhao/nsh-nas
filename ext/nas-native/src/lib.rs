@@ -1,28 +1,53 @@
 //! NAS 应用的原生模块：供 TSX 调用的 FTP / mDNS 服务 API。
 //! 服务运行在后台线程；TSX 通过定时器调用 `poll_events` 拉取事件。
 
+// wasm32（nsh web 运行时）下仅保留纯 Rust 的 JsObject 类型与 Nas 空壳桩，
+// 不编译任何原生服务模块，避免 ring/rustls 等需要 clang 的 C 工具链。
+#[cfg(not(target_arch = "wasm32"))]
+mod admin;
+#[cfg(not(target_arch = "wasm32"))]
 mod config;
+#[cfg(not(target_arch = "wasm32"))]
 mod android_storage;
+#[cfg(not(target_arch = "wasm32"))]
 mod discovery;
+#[cfg(not(target_arch = "wasm32"))]
 mod ftp;
+#[cfg(not(target_arch = "wasm32"))]
 mod ftps;
+#[cfg(not(target_arch = "wasm32"))]
+mod http;
+#[cfg(not(target_arch = "wasm32"))]
 mod multicast;
+#[cfg(not(target_arch = "wasm32"))]
 mod netif;
+#[cfg(not(target_arch = "wasm32"))]
 mod service;
+#[cfg(not(target_arch = "wasm32"))]
 mod webdav;
+#[cfg(not(target_arch = "wasm32"))]
 mod shell;
+#[cfg(not(target_arch = "wasm32"))]
 mod smb;
+#[cfg(not(target_arch = "wasm32"))]
 mod smb_account;
+#[cfg(not(target_arch = "wasm32"))]
 mod smb_proxy;
+#[cfg(not(target_arch = "wasm32"))]
 mod zt;
 
 use nsh_core::prelude::*;
+
+#[cfg(not(target_arch = "wasm32"))]
 use service::ServiceManager;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
+#[cfg(not(target_arch = "wasm32"))]
 static MANAGER: OnceLock<ServiceManager> = OnceLock::new();
 
-fn manager() -> &'static ServiceManager {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn manager() -> &'static ServiceManager {
     MANAGER.get_or_init(|| {
         ServiceManager::new().unwrap_or_else(|e| {
             log::error!("初始化服务管理器失败: {e}");
@@ -32,7 +57,8 @@ fn manager() -> &'static ServiceManager {
 }
 
 /// 判断发现的设备地址里是否包含本机 IP（即本机自己广播的）。
-fn is_self_device(addresses: &[String]) -> bool {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_self_device(addresses: &[String]) -> bool {
     let local: Vec<String> = netif::list_interfaces()
         .into_iter()
         .map(|i| i.ip)
@@ -67,6 +93,8 @@ pub struct ConfigJs {
     pub smb_temp_account: bool,
     pub webdav_enabled: bool,
     pub webdav_port: u16,
+    pub admin_enabled: bool,
+    pub admin_port: u16,
 }
 
 /// 后台事件（TSX 对象）。
@@ -157,6 +185,7 @@ pub struct FtpsInfoJs {
 #[module]
 pub struct Nas;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[module]
 impl Nas {
     /// 启动时按配置恢复服务（FTP / mDNS）。返回空串或错误。
@@ -185,35 +214,19 @@ impl Nas {
             smb_temp_account: c.smb_temp_account,
             webdav_enabled: c.webdav_enabled,
             webdav_port: c.webdav_port,
+            admin_enabled: c.admin_enabled,
+            admin_port: c.admin_port,
         }
     }
 
     /// 设置 FTP 启停。返回错误文本（成功返回空串）。
     pub fn set_ftp(enabled: bool) -> Result<(), String> {
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        cfg.ftp_enabled = enabled;
-        mgr.set_config(cfg)?;
-        if enabled {
-            mgr.start_ftp()?;
-        } else {
-            mgr.stop_ftp();
-        }
-        Ok(())
+        manager().set_ftp(enabled)
     }
 
     /// 设置 mDNS 启停。返回错误文本（成功返回空串）。
     pub fn set_mdns(enabled: bool) -> Result<(), String> {
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        cfg.mdns_enabled = enabled;
-        mgr.set_config(cfg)?;
-        if enabled {
-            mgr.start_mdns()?;
-        } else {
-            mgr.stop_mdns();
-        }
-        Ok(())
+        manager().set_mdns(enabled)
     }
 
     /// 拉取待处理事件（非阻塞）。TSX 定时器每 300ms 调用。
@@ -299,21 +312,12 @@ impl Nas {
 
     /// 设置后台任务模式：关闭主窗口时隐藏到系统托盘并保持服务运行。
     pub fn set_background_mode(enabled: bool) -> Result<(), String> {
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        cfg.background_mode = enabled;
-        mgr.set_config(cfg)
+        manager().set_background_mode(enabled)
     }
 
     /// 开启/关闭 FTPS 强制加密；开启前先确保自签证书可用。
     pub fn set_ftps(enabled: bool) -> Result<(), String> {
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        cfg.ftps_enabled = enabled;
-        if enabled {
-            ftps::server_config(&cfg)?;
-        }
-        mgr.set_config(cfg)
+        manager().set_ftps(enabled)
     }
 
     /// 当前 FTPS 启用状态、证书 SHA-256 指纹与证书路径。
@@ -374,34 +378,17 @@ impl Nas {
 
     /// 添加一个分享目录（自动去重、保存配置；若 FTP 正在运行需重启生效）。
     pub fn add_share_dir(path: String) -> Result<(), String> {
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        let dirs = cfg.effective_dirs();
-        if dirs.iter().any(|d| d == &path) {
-            return Ok(());
-        }
-        std::fs::create_dir_all(&path).map_err(|e| format!("无法创建目录: {e}"))?;
-        let mut dirs = dirs;
-        dirs.push(path);
-        cfg.share_dirs = dirs;
-        mgr.set_config(cfg)
+        manager().add_share_dir(path)
     }
 
     /// 删除一个分享目录。
     pub fn remove_share_dir(path: String) -> Result<(), String> {
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        cfg.share_dirs.retain(|d| d != &path);
-        mgr.set_config(cfg)
+        manager().remove_share_dir(path)
     }
 
     /// 设置 FTP 访问密码（用户名 + 密码；都为空表示匿名）。
     pub fn set_password(username: String, password: String) -> Result<(), String> {
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        cfg.username = username;
-        cfg.password = password;
-        mgr.set_config(cfg)
+        manager().set_password(username, password)
     }
 
     /// 设置 ZeroTier 网络 ID（16 位十六进制；空串表示离开）。
@@ -427,37 +414,12 @@ impl Nas {
 
     /// 开启/关闭本次会话的 SMB 临时专用账号（需管理员权限，且 SMB 已开启）。
     pub fn set_smb_temp_account(enabled: bool) -> Result<(), String> {
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        if enabled {
-            if !cfg.smb_enabled {
-                return Err("请先开启 SMB 文件共享，再启用临时专用账号".to_owned());
-            }
-            let dirs = cfg.effective_dirs();
-            crate::smb_account::activate(&dirs)?;
-            cfg.smb_temp_account = true;
-        } else {
-            crate::smb_account::cleanup()?;
-            cfg.smb_temp_account = false;
-        }
-        mgr.set_config(cfg)
+        manager().set_smb_temp_account(enabled)
     }
 
     /// 应用退出时清理 SMB 临时账号并撤销其目录权限；成功后关闭临时账号开关。
     pub fn cleanup_smb_account_on_quit() {
-        let mgr = manager();
-        match crate::smb_account::cleanup() {
-            Ok(_) => {
-                let mut cfg = mgr.config();
-                if cfg.smb_temp_account {
-                    cfg.smb_temp_account = false;
-                    if let Err(e) = mgr.set_config(cfg) {
-                        log::warn!("退出时保存 SMB 临时账号关闭状态失败: {e}");
-                    }
-                }
-            }
-            Err(e) => log::warn!("退出时清理 SMB 临时账号失败: {e}"),
-        }
+        manager().cleanup_smb_account_on_quit()
     }
 
     /// 非管理员时：保存 SMB 开启意图并弹 UAC 以管理员身份重启应用，
@@ -509,17 +471,104 @@ impl Nas {
 
     /// 设置 WebDAV 监听端口（1-65535），运行中会自动重启生效。
     pub fn set_webdav_port(port: u16) -> Result<(), String> {
-        if port == 0 {
-            return Err("端口需在 1-65535 之间".into());
-        }
-        let mgr = manager();
-        let mut cfg = mgr.config();
-        cfg.webdav_port = port;
-        mgr.set_config(cfg.clone())?;
-        if cfg.webdav_enabled {
-            mgr.set_webdav(false)?;
-            mgr.set_webdav(true)?;
-        }
-        Ok(())
+        manager().set_webdav_port(port)
     }
+
+    /// 开启/关闭远程管理 HTTP 服务（需先设置访问用户名和密码）。
+    pub fn set_admin(enabled: bool) -> Result<(), String> {
+        manager().set_admin(enabled)
+    }
+
+    /// 设置远程管理监听端口（1-65535），运行中会自动重启生效。
+    pub fn set_admin_port(port: u16) -> Result<(), String> {
+        manager().set_admin_port(port)
+    }
+
+    /// 远程管理地址（`http://<IP>:<端口>`）；未开启时返回空串。
+    pub fn admin_url() -> String {
+        manager().admin_url()
+    }
+}
+
+// wasm32（nsh web 运行时）空壳实现：仅满足 `#[module]` 注册与 TS 类型签名。
+// Web 端实际数据访问走 `RemoteNasClient`（HTTP 到 A 机），不会调用这些方法。
+// 注意：#[module] impl 块不允许 /// 文档注释，只能写 // 普通注释。
+#[cfg(target_arch = "wasm32")]
+#[module]
+impl Nas {
+    pub fn restore() -> Result<(), String> { Ok(()) }
+    pub fn config() -> ConfigJs {
+        ConfigJs {
+            instance_name: String::new(),
+            ftp_port: 2121,
+            share_dir: String::new(),
+            share_dirs: Vec::new(),
+            ftp_enabled: false,
+            mdns_enabled: false,
+            username: String::new(),
+            password: String::new(),
+            zt_network_id: String::new(),
+            smb_enabled: false,
+            background_mode: false,
+            ftps_enabled: false,
+            smb_temp_account: false,
+            webdav_enabled: false,
+            webdav_port: 8080,
+            admin_enabled: false,
+            admin_port: 8088,
+        }
+    }
+    pub fn set_ftp(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn set_mdns(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn poll_events() -> Vec<EventJs> { Vec::new() }
+    pub fn refresh_discovery() -> Result<(), String> { Ok(()) }
+    pub fn open_folder(_path: String) -> Result<(), String> { Ok(()) }
+    pub fn set_background_mode(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn set_ftps(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn ftps_info() -> FtpsInfoJs {
+        FtpsInfoJs { enabled: false, fingerprint: String::new(), cert_path: String::new() }
+    }
+    pub fn primary_ip() -> String { String::new() }
+    pub fn interfaces() -> Vec<IfaceJs> { Vec::new() }
+    pub async fn pick_folder() -> Vec<String> { Vec::new() }
+    pub fn android_storage_status() -> AndroidStorageStatusJs {
+        AndroidStorageStatusJs {
+            supported: false,
+            granted: false,
+            root: String::new(),
+            detail: String::new(),
+            volumes: Vec::new(),
+        }
+    }
+    pub fn open_android_storage_settings() -> Result<(), String> { Ok(()) }
+    pub fn list_android_directories(path: String) -> Result<AndroidDirectoryJs, String> {
+        Ok(AndroidDirectoryJs { path, parent: String::new(), entries: Vec::new() })
+    }
+    pub fn add_share_dir(_path: String) -> Result<(), String> { Ok(()) }
+    pub fn remove_share_dir(_path: String) -> Result<(), String> { Ok(()) }
+    pub fn set_password(_username: String, _password: String) -> Result<(), String> { Ok(()) }
+    pub fn set_zt_network(_network_id: String) -> Result<(), String> { Ok(()) }
+    pub fn zt_status() -> ZtStatusJs {
+        ZtStatusJs { online: false, node_id: String::new(), network_id: String::new(), virtual_ip: String::new() }
+    }
+    pub fn set_smb(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn set_smb_temp_account(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn cleanup_smb_account_on_quit() {}
+    pub fn elevate_and_enable_smb() -> Result<(), String> { Ok(()) }
+    pub fn smb_status() -> SmbStatusJs {
+        SmbStatusJs {
+            admin: false,
+            service_running: false,
+            shares: Vec::new(),
+            temp_account_enabled: false,
+            temp_account_active: false,
+            temp_account_username: String::new(),
+            temp_account_password: String::new(),
+        }
+    }
+    pub fn set_webdav(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn set_webdav_port(_port: u16) -> Result<(), String> { Ok(()) }
+    pub fn set_admin(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn set_admin_port(_port: u16) -> Result<(), String> { Ok(()) }
+    pub fn admin_url() -> String { String::new() }
 }

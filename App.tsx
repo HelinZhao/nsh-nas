@@ -17,7 +17,7 @@ import { Application, Tray, Window, type WindowRef } from "nsh/desktop";
 import { AlertDialog } from "nsh/base";
 import logo from "./icon.png";
 import {
-  Nas,
+  nas,
   type AndroidDirectoryJs,
   type AndroidStorageStatusJs,
   type ConfigJs,
@@ -26,8 +26,10 @@ import {
   type IfaceJs,
   type SmbStatusJs,
   type ZtStatusJs,
-} from "nas-native";
+} from "./src/nas-client";
 import { ThemeSwitcher } from "./src/components/ThemeSwitcher";
+import { RemoteLogin } from "./src/remote-login";
+import type { RemoteConnection } from "./src/remote-nas-client";
 import { restoreTheme } from "./src/theme";
 import {
   ActionButton,
@@ -128,33 +130,37 @@ function Metric(props: { label: string; value: string; mono?: boolean }) {
 
 function App() {
   const isAndroid = platform.os === "android";
-  const cfg = signal<ConfigJs>(Nas.config());
+  const isWeb = platform.os === "web";
+  const cfg = signal<ConfigJs>(nas.config());
   const ftpOn = signal(cfg().ftpEnabled);
   const mdnsOn = signal(cfg().mdnsEnabled);
   const tab = signal<TabKey>("overview");
-  const primaryIp = signal(Nas.primaryIp());
-  const interfaces = signal<IfaceJs[]>(Nas.interfaces());
+  const primaryIp = signal(nas.primaryIp());
+  const interfaces = signal<IfaceJs[]>(nas.interfaces());
   const devices = signal<Device[]>([]);
   const logs = signal<string[]>([]);
   const shareDirs = signal<string[]>(cfg().shareDirs);
   const username = signal(cfg().username);
   const password = signal(cfg().password);
   const picking = signal(false);
-  const androidStorage = signal<AndroidStorageStatusJs>(Nas.androidStorageStatus());
+  const androidStorage = signal<AndroidStorageStatusJs>(nas.androidStorageStatus());
   const dirPickerOpen = signal(false);
   const dirListing = signal<AndroidDirectoryJs | null>(null);
   const dirBusy = signal(false);
   const dirError = signal("");
   let awaitingAndroidGrant = false;
   const ztInput = signal(cfg().ztNetworkId);
-  const ztStatus = signal<ZtStatusJs>(Nas.ztStatus());
-  const smbStatus = signal<SmbStatusJs>(Nas.smbStatus());
+  const ztStatus = signal<ZtStatusJs>(nas.ztStatus());
+  const smbStatus = signal<SmbStatusJs>(nas.smbStatus());
   const smbOn = signal(cfg().smbEnabled);
   const smbTempOn = signal(cfg().smbTempAccount);
   const webdavOn = signal(cfg().webdavEnabled);
   const webdavPort = signal(cfg().webdavPort);
+  const adminOn = signal(cfg().adminEnabled);
+  const adminPort = signal(cfg().adminPort);
+  const adminUrl = signal(nas.adminUrl());
   const ftpsOn = signal(cfg().ftpsEnabled);
-  const ftpsInfo = signal<FtpsInfoJs>(Nas.ftpsInfo());
+  const ftpsInfo = signal<FtpsInfoJs>(nas.ftpsInfo());
   const backgroundMode = signal(cfg().backgroundMode);
   const lastDiscoveryRefresh = signal(0);
   const autoStart = signal(false);
@@ -187,13 +193,14 @@ function App() {
 
   // 恢复服务状态（按配置启动 FTP / mDNS / ZeroTier）。
   try {
-    Nas.restore();
+    nas.restore();
   } catch (e) {
     logs.update((l) => [...l, `恢复服务失败: ${String(e)}`].slice(-100));
   }
 
   // 应用在无可见主窗口时仍需存活：后台模式依靠托盘恢复，真正退出只走 Application.quit。
-  Application.setQuitMode("explicit");
+  // Web 远程管理运行于浏览器，无桌面窗口/托盘/登录启动概念，跳过桌面专属 API。
+  if (!isWeb) Application.setQuitMode("explicit");
 
   const showMainWindow = () => {
     const win = mainWindow ?? Window.get("main");
@@ -204,15 +211,15 @@ function App() {
   };
 
   // 再次启动应用时由系统转发 reopen；后台隐藏或已关闭主窗口时重新显示。
-  Application.on("reopen", showMainWindow);
+  if (!isWeb) Application.on("reopen", showMainWindow);
   // 退出时回收本次会话的 SMB 临时账号与目录授权；强退后的残留由下次启动清理。
   Application.on("quit", () => {
-    Nas.cleanupSmbAccountOnQuit();
+    nas.cleanupSmbAccountOnQuit();
   });
 
   // 后台任务模式：显示托盘入口，关闭主窗口只隐藏而不停止共享服务。
   effect(() => {
-    if (isAndroid) return;
+    if (isAndroid || isWeb) return;
     if (!backgroundMode()) {
       Tray.set(null);
       return;
@@ -232,7 +239,7 @@ function App() {
 
   // 开机自启以 Windows 实际状态为准，不把过期副本写回系统。
   effect(() => {
-    if (isAndroid) return;
+    if (isAndroid || isWeb) return;
     let active = true;
     void Application.launchAtLogin()
       .then((enabled) => {
@@ -256,7 +263,7 @@ function App() {
   setInterval(() => {
     let events: EventJs[] = [];
     try {
-      events = Nas.pollEvents();
+      events = nas.pollEvents();
     } catch {
       return;
     }
@@ -286,15 +293,15 @@ function App() {
           break;
       }
     }
-    ztStatus.set(Nas.ztStatus());
-    smbStatus.set(Nas.smbStatus());
+    ztStatus.set(nas.ztStatus());
+    smbStatus.set(nas.smbStatus());
   }, 300);
 
   // mDNS 持续监听；每 10 秒主动重新查询一次，加速新设备或改名设备的出现。
   setInterval(() => {
     if (!mdnsOn()) return;
     try {
-      Nas.refreshDiscovery();
+      nas.refreshDiscovery();
       lastDiscoveryRefresh.set(Date.now());
     } catch (e) {
       logs.update((l) => [...l, `自动刷新局域网失败: ${String(e)}`].slice(-100));
@@ -311,7 +318,7 @@ function App() {
   const refreshLan = () => {
     if (!mdnsOn()) return;
     try {
-      Nas.refreshDiscovery();
+      nas.refreshDiscovery();
       lastDiscoveryRefresh.set(Date.now());
       logs.update((l) => [...l, "已手动刷新局域网设备"].slice(-100));
     } catch (e) {
@@ -336,7 +343,7 @@ function App() {
 
   const openShareFolder = (path: string) => {
     try {
-      Nas.openFolder(path);
+      nas.openFolder(path);
       logs.update((l) => [...l, `已打开分享目录: ${path}`].slice(-100));
     } catch (e) {
       logs.update((l) => [...l, `打开分享目录失败: ${String(e)}`].slice(-100));
@@ -345,7 +352,7 @@ function App() {
 
   const toggleBackgroundMode = (checked: boolean) => {
     try {
-      Nas.setBackgroundMode(checked);
+      nas.setBackgroundMode(checked);
       backgroundMode.set(checked);
       logs.update((l) => [...l, checked ? "后台任务模式已开启：关闭窗口后将隐藏到托盘" : "后台任务模式已关闭"].slice(-100));
     } catch (e) {
@@ -396,8 +403,8 @@ function App() {
   const restartFtpIfRunning = () => {
     if (ftpOn()) {
       try {
-        Nas.setFtp(false);
-        Nas.setFtp(true);
+        nas.setFtp(false);
+        nas.setFtp(true);
       } catch (e) {
         logs.update((l) => [...l, `重启 FTP 失败: ${String(e)}`].slice(-100));
       }
@@ -406,7 +413,7 @@ function App() {
 
   const toggleFtp = (checked: boolean) => {
     try {
-      Nas.setFtp(checked);
+      nas.setFtp(checked);
       ftpOn.set(checked);
     } catch (e) {
       logs.update((l) => [...l, `FTP 切换失败: ${String(e)}`].slice(-100));
@@ -415,7 +422,7 @@ function App() {
 
   const toggleWebdav = (checked: boolean) => {
     try {
-      Nas.setWebdav(checked);
+      nas.setWebdav(checked);
       webdavOn.set(checked);
       logs.update((l) => [...l, checked ? "WebDAV 服务已开启" : "WebDAV 服务已关闭"].slice(-100));
     } catch (e) {
@@ -425,7 +432,7 @@ function App() {
 
   const saveWebdavPort = () => {
     try {
-      Nas.setWebdavPort(webdavPort());
+      nas.setWebdavPort(webdavPort());
       logs.update((l) => [...l, `WebDAV 端口已设为 ${webdavPort()}`].slice(-100));
     } catch (e) {
       webdavPort.set(cfg().webdavPort);
@@ -433,9 +440,31 @@ function App() {
     }
   };
 
+  const toggleAdmin = (checked: boolean) => {
+    try {
+      nas.setAdmin(checked);
+      adminOn.set(checked);
+      adminUrl.set(nas.adminUrl());
+      logs.update((l) => [...l, checked ? "远程管理已开启" : "远程管理已关闭"].slice(-100));
+    } catch (e) {
+      logs.update((l) => [...l, `远程管理切换失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const saveAdminPort = () => {
+    try {
+      nas.setAdminPort(adminPort());
+      adminUrl.set(nas.adminUrl());
+      logs.update((l) => [...l, `远程管理端口已设为 ${adminPort()}`].slice(-100));
+    } catch (e) {
+      adminPort.set(cfg().adminPort);
+      logs.update((l) => [...l, `远程管理端口设置失败: ${String(e)}`].slice(-100));
+    }
+  };
+
   const toggleMdns = (checked: boolean) => {
     try {
-      Nas.setMdns(checked);
+      nas.setMdns(checked);
       mdnsOn.set(checked);
     } catch (e) {
       logs.update((l) => [...l, `mDNS 切换失败: ${String(e)}`].slice(-100));
@@ -444,18 +473,18 @@ function App() {
 
   const toggleFtps = (checked: boolean) => {
     try {
-      Nas.setFtps(checked);
+      nas.setFtps(checked);
       ftpsOn.set(checked);
-      ftpsInfo.set(Nas.ftpsInfo());
+      ftpsInfo.set(nas.ftpsInfo());
       restartFtpIfRunning();
-      ftpsInfo.set(Nas.ftpsInfo());
+      ftpsInfo.set(nas.ftpsInfo());
       logs.update((l) =>
         [...l, checked ? "FTPS 已开启：FTP 连接必须使用显式 TLS" : "FTPS 已关闭：FTP 恢复明文传输"].slice(-100),
       );
     } catch (e) {
       try {
-        ftpsOn.set(Nas.config().ftpsEnabled);
-        ftpsInfo.set(Nas.ftpsInfo());
+        ftpsOn.set(nas.config().ftpsEnabled);
+        ftpsInfo.set(nas.ftpsInfo());
       } catch {
         // 配置读取失败时保留原状态，具体错误写入日志。
       }
@@ -467,7 +496,7 @@ function App() {
     dirBusy.set(true);
     dirError.set("");
     try {
-      dirListing.set(Nas.listAndroidDirectories(path));
+      dirListing.set(nas.listAndroidDirectories(path));
     } catch (e) {
       dirError.set(String(e));
       logs.update((l) => [...l, `读取目录失败: ${String(e)}`].slice(-100));
@@ -479,7 +508,7 @@ function App() {
   const requestAndroidStorage = () => {
     awaitingAndroidGrant = true;
     try {
-      Nas.openAndroidStorageSettings();
+      nas.openAndroidStorageSettings();
       logs.update((l) => [...l, "请在系统设置中允许 NSH NAS 的“所有文件访问”权限"].slice(-100));
     } catch (e) {
       awaitingAndroidGrant = false;
@@ -510,8 +539,8 @@ function App() {
     const listing = dirListing();
     if (!listing || dirBusy()) return;
     try {
-      Nas.addShareDir(listing.path);
-      shareDirs.set(Nas.config().shareDirs);
+      nas.addShareDir(listing.path);
+      shareDirs.set(nas.config().shareDirs);
       restartFtpIfRunning();
       logs.update((l) => [...l, `已添加分享目录: ${listing.path}`].slice(-100));
       closeAndroidDirectoryPicker();
@@ -524,7 +553,7 @@ function App() {
   setInterval(() => {
     if (!androidStorage().supported) return;
     try {
-      const next = Nas.androidStorageStatus();
+      const next = nas.androidStorageStatus();
       const currentVolumes = androidStorage().volumes.map((v) => v.path).join("|");
       const nextVolumes = next.volumes.map((v) => v.path).join("|");
       if (
@@ -546,7 +575,7 @@ function App() {
   const addShareDir = async () => {
     if (androidStorage().supported) {
       try {
-        androidStorage.set(Nas.androidStorageStatus());
+        androidStorage.set(nas.androidStorageStatus());
       } catch (e) {
         dirError.set(String(e));
       }
@@ -556,12 +585,12 @@ function App() {
     if (picking()) return;
     picking.set(true);
     try {
-      const paths = await Nas.pickFolder();
+      const paths = await nas.pickFolder();
       for (const p of paths) {
-        Nas.addShareDir(p);
+        nas.addShareDir(p);
       }
       if (paths.length > 0) {
-        shareDirs.set(Nas.config().shareDirs);
+        shareDirs.set(nas.config().shareDirs);
         restartFtpIfRunning();
         logs.update((l) => [...l, `已添加 ${paths.length} 个分享目录`].slice(-100));
       }
@@ -574,8 +603,8 @@ function App() {
 
   const removeShareDir = (path: string) => {
     try {
-      Nas.removeShareDir(path);
-      shareDirs.set(Nas.config().shareDirs);
+      nas.removeShareDir(path);
+      shareDirs.set(nas.config().shareDirs);
       restartFtpIfRunning();
     } catch (e) {
       logs.update((l) => [...l, `删除目录失败: ${String(e)}`].slice(-100));
@@ -584,7 +613,7 @@ function App() {
 
   const savePassword = () => {
     try {
-      Nas.setPassword(username(), password());
+      nas.setPassword(username(), password());
       restartFtpIfRunning();
       const msg = username() ? "访问密码已设置" : "已切换为匿名访问";
       logs.update((l) => [...l, msg].slice(-100));
@@ -595,8 +624,8 @@ function App() {
 
   const applyZtNetwork = () => {
     try {
-      Nas.setZtNetwork(ztInput());
-      ztStatus.set(Nas.ztStatus());
+      nas.setZtNetwork(ztInput());
+      ztStatus.set(nas.ztStatus());
       logs.update((l) => [...l, ztInput().trim() ? "ZeroTier 网络已更新" : "已离开 ZeroTier 网络"].slice(-100));
     } catch (e) {
       logs.update((l) => [...l, `ZeroTier 设置失败: ${String(e)}`].slice(-100));
@@ -618,7 +647,7 @@ function App() {
         return;
       }
       try {
-        Nas.elevateAndEnableSmb();
+        nas.elevateAndEnableSmb();
         logs.update((l) => [...l, "正在请求管理员权限并重启…"].slice(-100));
         // 新管理员进程已启动，旧进程优雅退出，释放窗口与资源。
         Application.quit();
@@ -628,10 +657,10 @@ function App() {
       return;
     }
     try {
-      Nas.setSmb(checked);
+      nas.setSmb(checked);
       smbOn.set(checked);
-      smbStatus.set(Nas.smbStatus());
-      smbTempOn.set(Nas.config().smbTempAccount);
+      smbStatus.set(nas.smbStatus());
+      smbTempOn.set(nas.config().smbTempAccount);
       logs.update((l) => [...l, checked ? "SMB 共享已开启" : "SMB 共享已关闭"].slice(-100));
     } catch (e) {
       logs.update((l) => [...l, `SMB 操作失败: ${String(e)}`].slice(-100));
@@ -640,9 +669,9 @@ function App() {
 
   const toggleSmbTempAccount = (checked: boolean) => {
     try {
-      Nas.setSmbTempAccount(checked);
+      nas.setSmbTempAccount(checked);
       smbTempOn.set(checked);
-      smbStatus.set(Nas.smbStatus());
+      smbStatus.set(nas.smbStatus());
       logs.update((l) =>
         [
           ...l,
@@ -653,8 +682,8 @@ function App() {
       );
     } catch (e) {
       try {
-        smbTempOn.set(Nas.config().smbTempAccount);
-        smbStatus.set(Nas.smbStatus());
+        smbTempOn.set(nas.config().smbTempAccount);
+        smbStatus.set(nas.smbStatus());
       } catch {
         // 保留当前显示，具体错误写入运行日志。
       }
@@ -1408,6 +1437,52 @@ function App() {
             </Text>
           </View>
         </Card>
+
+        <If when={!isWeb}>
+          <Card>
+            <SectionTitle
+              title="远程管理"
+              subtitle="在另一台设备的浏览器用同一套界面管理本机配置"
+              right={<Tag label={adminOn() ? "已开启" : "未开启"} tone={adminOn() ? "ok" : "neutral"} />}
+            />
+            <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
+              <ToggleRow
+                title="启用远程管理"
+                description={
+                  username() || password()
+                    ? "开启后可在局域网或 ZeroTier 虚拟网内通过浏览器远程管理；登录凭据复用上方的访问用户名和密码。"
+                    : "需先在上方设置用户名和密码；远程管理禁止匿名访问。"
+                }
+                checked={adminOn()}
+                disabled={!username() && !password()}
+                onChange={toggleAdmin}
+                testID="admin-toggle"
+              />
+            </View>
+            <If when={adminOn()}>
+              <View class="gap-3">
+                <Field label="管理端口" hint="1-65535，默认 8088，修改后立即生效">
+                  <TextInput
+                    value={String(adminPort())}
+                    onChange={(v) => adminPort.set(Number(v) || 0)}
+                    accessibilityLabel="远程管理端口"
+                    testID="admin-port-input"
+                  />
+                </Field>
+                <View class="flex-row flex-wrap gap-2">
+                  <ActionButton label="保存端口" small tone="primary" onPress={saveAdminPort} />
+                </View>
+                <View class="gap-1.5 rounded-xl border border-info/30 bg-info/10 px-3 py-2.5">
+                  <Text class="text-xs font-medium text-info">远程管理地址</Text>
+                  <KeyValue label="地址" value={adminUrl()} mono />
+                  <Text class="text-[11px] leading-5 text-info">
+                    在浏览器打开该地址，输入上方设置的用户名和密码即可登录。管理界面文件需放在本机数据目录的 web 子目录中。管理接口为明文 HTTP + Basic Auth，请仅在可信局域网或 ZeroTier 虚拟网内使用。
+                  </Text>
+                </View>
+              </View>
+            </If>
+          </Card>
+        </If>
       </View>
     );
   }
@@ -1535,7 +1610,7 @@ function App() {
           <ThemeSwitcher />
         </Card>
 
-        <If when={!isAndroid}>
+        <If when={!isAndroid && !isWeb}>
           <Card>
             <SectionTitle title="启动与后台" subtitle="控制主窗口关闭后的行为与 Windows 登录启动" />
             <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2">
@@ -1631,4 +1706,36 @@ function App() {
   );
 }
 
-mount(App);
+// Web 远程管理：先展示登录门，校验通过并切换数据层后再挂载与本机一致的界面。
+// 本机 / Android 直接挂载主界面，行为完全不变。
+function Root() {
+  // 本机 / Android：直接挂载主界面，行为完全不变。
+  if (platform.os !== "web") return <App />;
+  return <WebRoot />;
+}
+
+function WebRoot() {
+  const ready = signal(false);
+  const connection = signal<RemoteConnection>({ connected: false, error: "" });
+  return (
+    <If
+      when={ready()}
+      else={<RemoteLogin onConnection={(c) => connection.set(c)} onConnected={() => ready.set(true)} />}
+    >
+      <View class="flex-1">
+        <If when={!connection().connected && connection().error !== ""}>
+          <View class="bg-destructive px-4 py-2">
+            <Text class="text-xs text-primary-foreground">
+              {"远程连接已断开：" + connection().error}
+            </Text>
+          </View>
+        </If>
+        <View class="flex-1">
+          <App />
+        </View>
+      </View>
+    </If>
+  );
+}
+
+mount(Root);

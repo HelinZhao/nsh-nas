@@ -7,17 +7,17 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::ftp::{LogFn, normalize_virtual};
+use crate::http::{basic_auth_ok, connect_close, read_request, send_response, Response};
 
 /// WebDAV 服务配置。
 #[derive(Debug, Clone)]
@@ -102,9 +102,15 @@ pub(crate) trait DavNet: Send + 'static {
     fn accept_stream(&mut self, stop: &AtomicBool) -> Option<(Self::Stream, CloseFn)>;
 }
 
-/// 物理网卡的 WebDAV 监听实现。
-struct TcpDavNet {
+/// 物理网卡的 HTTP 监听实现（WebDAV 与远程管理 API 共用）。
+pub(crate) struct TcpDavNet {
     listener: TcpListener,
+}
+
+impl TcpDavNet {
+    pub(crate) fn new(listener: TcpListener) -> Self {
+        Self { listener }
+    }
 }
 
 impl DavNet for TcpDavNet {
@@ -142,6 +148,17 @@ pub struct WebDavServer {
 }
 
 impl WebDavServer {
+    /// 供其他 HTTP 服务（如远程管理 API）复用同一启停句柄。
+    pub(crate) fn from_parts(
+        stop: Arc<AtomicBool>,
+        thread: std::thread::JoinHandle<()>,
+    ) -> Self {
+        Self {
+            stop,
+            thread: Mutex::new(Some(thread)),
+        }
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.thread.lock().unwrap().take() {
@@ -162,23 +179,32 @@ pub fn start(opts: WebDavOptions, on_log: Arc<LogFn>) -> Result<WebDavServer, St
     listener.set_nonblocking(true)
         .map_err(|e| format!("设置 WebDAV 监听非阻塞失败: {e}"))?;
     let stop = Arc::new(AtomicBool::new(false));
-    let net = TcpDavNet { listener };
-    let thread = spawn_loop(net, opts, on_log, stop.clone());
+    let net = TcpDavNet::new(listener);
+    let log = on_log;
+    let thread = spawn_loop(
+        net,
+        Arc::new(move |stream, l| serve_connection(stream, &opts, l)),
+        log,
+        stop.clone(),
+    );
     Ok(WebDavServer {
         stop,
         thread: Mutex::new(Some(thread)),
     })
 }
 
-/// 为任意 `DavNet` 启动 WebDAV 监听循环（物理网与虚拟网共用）。
+/// 为任意 `DavNet` 启动 HTTP 监听循环（物理网与虚拟网共用）。
+///
+/// `handler` 决定每条连接的协议行为：WebDAV 会话或远程管理 API 均复用此
+/// accept 循环与 keep-alive 强制断开机制。
 pub(crate) fn spawn_loop<N: DavNet>(
     mut net: N,
-    opts: WebDavOptions,
+    handler: Arc<dyn Fn(N::Stream, &LogFn) + Send + Sync>,
     log: Arc<LogFn>,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
-        .name("nsh-webdav-listen".to_owned())
+        .name("nsh-http-listen".to_owned())
         .spawn(move || {
             // 追踪所有活跃连接的强制关闭句柄。服务停止时逐一 shutdown，
             // 否则浏览器复用的 keep-alive 连接仍会被旧 session 线程响应。
@@ -191,13 +217,13 @@ pub(crate) fn spawn_loop<N: DavNet>(
                 let id = next_id;
                 next_id += 1;
                 closers.lock().unwrap().push((id, closer));
-                let o = opts.clone();
+                let h = handler.clone();
                 let l = log.clone();
                 let c = closers.clone();
                 std::thread::Builder::new()
-                    .name("nsh-webdav-session".to_owned())
+                    .name("nsh-http-session".to_owned())
                     .spawn(move || {
-                        serve_connection(stream, &o, l.as_ref());
+                        h(stream, l.as_ref());
                         // 连接自然结束时移除对应关闭句柄，避免长期运行列表无限增长。
                         c.lock().unwrap().retain(|(k, _)| *k != id);
                     })
@@ -208,7 +234,7 @@ pub(crate) fn spawn_loop<N: DavNet>(
                 closer();
             }
         })
-        .expect("启动 WebDAV 监听线程失败")
+        .expect("启动 HTTP 监听线程失败")
 }
 
 /// TLS 包装后的流：握手完成后按普通 Read/Write 使用。
@@ -256,7 +282,7 @@ fn upgrade_tls<S: Read + Write>(
 
 /// 处理单个 WebDAV 连接（支持 HTTP/1.1 keep-alive 多请求）。
 pub(crate) fn serve_connection<S: DavStream>(stream: S, opts: &WebDavOptions, log: &LogFn) {
-    let mut stream = match &opts.tls {
+    let stream = match &opts.tls {
         Some(config) => match upgrade_tls(stream, config.clone()) {
             Ok(s) => s,
             Err(e) => {
@@ -270,51 +296,11 @@ pub(crate) fn serve_connection<S: DavStream>(stream: S, opts: &WebDavOptions, lo
     // 复用 BufReader 逐行读请求；写响应时通过 get_mut() 拿回底层流。
     let mut reader = BufReader::new(stream);
     loop {
-        let mut req_line = String::new();
-        match reader.read_line(&mut req_line) {
-            Ok(0) => break,
-            Err(_) => break,
-            Ok(_) => {}
-        }
-        let req_line = req_line.trim_end_matches(['\r', '\n']);
-        if req_line.is_empty() {
-            continue;
-        }
-        let mut parts = req_line.splitn(3, ' ');
-        let method = parts.next().unwrap_or("").to_ascii_uppercase();
-        let target = parts.next().unwrap_or("/").to_owned();
-        let version = parts.next().unwrap_or("HTTP/1.1");
+        let Some(req) = read_request(&mut reader) else {
+            break;
+        };
 
-        let mut headers = HashMap::new();
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Err(_) => return,
-                Ok(_) => {}
-            }
-            let line = line.trim_end_matches(['\r', '\n']);
-            if line.is_empty() {
-                break;
-            }
-            if let Some((k, v)) = line.split_once(':') {
-                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
-            }
-        }
-
-        let content_length: usize = headers
-            .get("content-length")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        let mut body = Vec::new();
-        if content_length > 0 && content_length <= 256 * 1024 * 1024 {
-            let mut limited = reader.by_ref().take(content_length as u64);
-            if limited.read_to_end(&mut body).is_err() {
-                break;
-            }
-        }
-
-        if !authorized(opts, &headers) {
+        if !basic_auth_ok(&opts.username, &opts.password, &req.headers) {
             let resp = Response::unauthorized();
             if send_response(reader.get_mut(), resp, false).is_err() {
                 break;
@@ -322,102 +308,12 @@ pub(crate) fn serve_connection<S: DavStream>(stream: S, opts: &WebDavOptions, lo
             continue;
         }
 
-        let close = headers
-            .get("connection")
-            .map(|v| v.eq_ignore_ascii_case("close"))
-            .unwrap_or(false)
-            || !version.starts_with("HTTP/1.");
-
-        let resp = dispatch(&method, &target, &headers, &body, opts);
+        let close = connect_close(&req.headers, &req.version);
+        let resp = dispatch(&req.method, &req.target, &req.headers, &req.body, opts);
         if send_response(reader.get_mut(), resp, close).is_err() || close {
             break;
         }
     }
-}
-
-struct Response {
-    status: u16,
-    reason: &'static str,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-    file: Option<(File, u64)>,
-}
-
-impl Response {
-    fn new(status: u16, reason: &'static str) -> Self {
-        Self {
-            status,
-            reason,
-            headers: Vec::new(),
-            body: Vec::new(),
-            file: None,
-        }
-    }
-    fn with_header(mut self, k: &str, v: impl Into<String>) -> Self {
-        self.headers.push((k.to_owned(), v.into()));
-        self
-    }
-    fn with_body(mut self, body: Vec<u8>) -> Self {
-        self.body = body;
-        self
-    }
-    fn unauthorized() -> Self {
-        Self::new(401, "Unauthorized")
-            .with_header("WWW-Authenticate", "Basic realm=\"NSH NAS\"")
-            .with_body(b"Authentication required".to_vec())
-    }
-    fn text(status: u16, reason: &'static str, msg: &str) -> Self {
-        Self::new(status, reason)
-            .with_header("Content-Type", "text/plain; charset=utf-8")
-            .with_body(msg.as_bytes().to_vec())
-    }
-}
-
-fn send_response<S: Read + Write>(
-    stream: &mut S,
-    resp: Response,
-    close: bool,
-) -> io::Result<()> {
-    let len = resp.file.as_ref().map(|(_, n)| *n).unwrap_or(resp.body.len() as u64);
-    write!(stream, "HTTP/1.1 {} {}\r\n", resp.status, resp.reason)?;
-    for (k, v) in &resp.headers {
-        write!(stream, "{k}: {v}\r\n")?;
-    }
-    write!(stream, "Content-Length: {len}\r\n")?;
-    write!(
-        stream,
-        "Connection: {}\r\n",
-        if close { "close" } else { "keep-alive" }
-    )?;
-    write!(stream, "\r\n")?;
-    if let Some((mut file, _)) = resp.file {
-        io::copy(&mut file, stream)?;
-    } else {
-        stream.write_all(&resp.body)?;
-    }
-    stream.flush()
-}
-
-fn authorized(opts: &WebDavOptions, headers: &HashMap<String, String>) -> bool {
-    if opts.username.is_empty() && opts.password.is_empty() {
-        return true;
-    }
-    let Some(auth) = headers.get("authorization") else {
-        return false;
-    };
-    let Some(b64) = auth
-        .strip_prefix("Basic ")
-        .or_else(|| auth.strip_prefix("basic "))
-    else {
-        return false;
-    };
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else {
-        return false;
-    };
-    let Ok(got) = String::from_utf8(bytes) else {
-        return false;
-    };
-    got == format!("{}:{}", opts.username, opts.password)
 }
 
 fn dispatch(
@@ -999,15 +895,12 @@ mod tests {
     #[test]
     fn basic_auth_checks_credentials() {
         use base64::Engine as _;
-        let mut o = opts();
-        o.username = "u".into();
-        o.password = "p".into();
         let mut h = HashMap::new();
-        assert!(!authorized(&o, &h));
+        assert!(!basic_auth_ok("u", "p", &h));
         h.insert("authorization".into(), format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("u:p")));
-        assert!(authorized(&o, &h));
+        assert!(basic_auth_ok("u", "p", &h));
         h.insert("authorization".into(), format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("u:wrong")));
-        assert!(!authorized(&o, &h));
+        assert!(!basic_auth_ok("u", "p", &h));
     }
 
     #[test]

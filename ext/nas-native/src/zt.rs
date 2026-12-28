@@ -503,7 +503,11 @@ pub fn start_webdav(
             log(&format!("ZeroTier 虚拟网 WebDAV 监听 {ip}:{}", opts.port));
             let net = ZtDavNet { fd, stop: stop_inner.clone() };
             // spawn_loop 在当前线程运行 accept 循环直到 stop 置位，随后 net 释放并关闭 fd。
-            crate::webdav::spawn_loop(net, opts, log, stop_inner);
+            let handler: std::sync::Arc<dyn Fn(ZtStream, &crate::ftp::LogFn) + Send + Sync> =
+                std::sync::Arc::new(move |stream, l| {
+                    crate::webdav::serve_connection(stream, &opts, l);
+                });
+            crate::webdav::spawn_loop(net, handler, log, stop_inner);
         })
         .map_err(|e| format!("启动虚拟网 WebDAV 线程失败: {e}"))?;
 

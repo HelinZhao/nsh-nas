@@ -2,11 +2,13 @@
 //! 不使用任何 "C 盘空间规避" 的路径重定向（按需求忽略该项）。
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// FTP 服务端口（非特权端口，全平台无需管理员权限）。
 pub const DEFAULT_FTP_PORT: u16 = 2121;
 pub const DEFAULT_WEBDAV_PORT: u16 = 8080;
+/// 远程管理 HTTP 服务端口（默认 8088，与 WebDAV 8080 区分）。
+pub const DEFAULT_ADMIN_PORT: u16 = 8088;
 /// mDNS 服务类型。
 pub const SERVICE_TYPE: &str = "_nasapp._tcp.local.";
 /// 无法读取设备名称时的回退实例名。
@@ -83,10 +85,23 @@ pub struct Config {
     /// WebDAV 监听端口（默认 8080）。
     #[serde(default = "default_webdav_port")]
     pub webdav_port: u16,
+    /// 是否启用远程管理 HTTP 服务。
+    #[serde(default)]
+    pub admin_enabled: bool,
+    /// 远程管理监听端口（默认 8088）。
+    #[serde(default = "default_admin_port")]
+    pub admin_port: u16,
+    /// 远程管理界面静态文件目录（nsh package --target web 的产物；空表示默认目录）。
+    #[serde(default)]
+    pub admin_web_dir: String,
 }
 
 fn default_webdav_port() -> u16 {
     DEFAULT_WEBDAV_PORT
+}
+
+fn default_admin_port() -> u16 {
+    DEFAULT_ADMIN_PORT
 }
 
 impl Default for Config {
@@ -109,6 +124,9 @@ impl Default for Config {
             smb_temp_account: false,
             webdav_enabled: false,
             webdav_port: DEFAULT_WEBDAV_PORT,
+            admin_enabled: false,
+            admin_port: DEFAULT_ADMIN_PORT,
+            admin_web_dir: String::new(),
         }
     }
 }
@@ -149,6 +167,18 @@ pub fn config_path() -> PathBuf {
 }
 
 impl Config {
+    /// 远程管理界面静态文件根目录：优先自定义，否则用配置文件同级的 `web` 目录。
+    pub fn admin_web_dir(&self) -> PathBuf {
+        if self.admin_web_dir.trim().is_empty() {
+            config_path()
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("web")
+        } else {
+            PathBuf::from(&self.admin_web_dir)
+        }
+    }
+
     /// 从磁盘加载；不存在或损坏时返回默认值。
     pub fn load() -> Self {
         let path = config_path();

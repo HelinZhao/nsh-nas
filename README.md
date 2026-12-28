@@ -20,6 +20,7 @@ Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现。界面
 - **开机自启**：设置页可切换 Windows 登录后的自动启动；使用 NSH 的系统启动项接口，状态以 Windows 实际设置为准
 - **主题切换**：跟随系统 / 浅色 / 深色，偏好持久化
 - **运行日志**：服务状态与错误实时显示；日志页占据右侧剩余高度并在内部滚动，支持鼠标拖选、全选与复制
+- **远程管理界面（Web）**：在“安全”页设置访问用户名和密码后可开启远程管理服务（默认端口 8088）。A 机把 nsh web 打包产物放入 `%APPDATA%\NSH-NAS\web`（或在 `config.json` 中设 `admin_web_dir`），B 机浏览器访问 `http://<A机IP>:8088/` 输入凭据即可复用同一套界面远程管理配置。所有 `/api/*` 要求 Basic Auth 且禁止匿名；远程客户端以缓存 + 300ms 轮询同步状态，本机专属能力（文件选择框、资源管理器、UAC 提权）不通过远程暴露
 
 ## 开发
 
@@ -29,6 +30,7 @@ nsh build                    # 打包 TSX，检查警告
 nsh test                     # Rust 单元测试 + App.test.tsx 无界面测试
 nsh run                      # 运行（Rust 改动会重启；TSX 热更新）
 nsh package --target windows # 打包 Windows 应用
+nsh package --target web     # 打包 Web 远程管理静态站点（放入管理服务的 web 目录）
 ```
 
 ### Android 构建环境（本机 D 盘工具链）
@@ -96,7 +98,7 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 ## 配置
 
 配置保存在 `%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`：
-`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`、`ftps_enabled`、`smb_temp_account`、`webdav_enabled`、`webdav_port`（默认 8080）。
+`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`、`ftps_enabled`、`smb_temp_account`、`webdav_enabled`、`webdav_port`（默认 8080）、`admin_enabled`、`admin_port`（默认 8088）、`admin_web_dir`（Web 远程管理静态目录，空则默认 `%APPDATA%\NSH-NAS\web`）。
 
 外观偏好（跟随系统 / 浅色 / 深色）单独存在应用 Storage 的 `appearance` 键。
 

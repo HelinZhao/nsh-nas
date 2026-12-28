@@ -9,15 +9,19 @@ publish = false
 [lib]
 crate-type = ["lib"]
 
+# wasm32（nsh web 运行时）下仅保留纯 Rust 的宏依赖，避免 ring/rustls/getrandom
+# 等需要 C 工具链或 wasm js feature 的重依赖进入 web 编译链。
 [dependencies]
 nsh-core = "0.10.1"
+log = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 nsh-base = "0.10.1"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 mdns-sd = "0.23"
 local-ip-address = "0.6"
-log = "0.4"
 ring = "0.17"
 rcgen = { version = "0.13.2", default-features = false, features = ["ring"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
