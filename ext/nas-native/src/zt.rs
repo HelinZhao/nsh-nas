@@ -19,6 +19,7 @@ const ZTS_SOCK_STREAM: c_int = 0x0001;
 const ZTS_SOL_SOCKET: c_int = 0x0fff;
 const ZTS_SO_REUSEADDR: c_int = 0x0004;
 const ZTS_SHUT_WR: c_int = 0x1;
+const ZTS_SHUT_RDWR: c_int = 0x2;
 const ZTS_IP_MAX_STR_LEN: c_uint = 46;
 const ZTS_NETWORK_STATUS_OK: c_int = 1;
 /// ZeroTier 默认 UDP 端口；与官方 ZeroTier One 客户端冲突时切换。
@@ -420,7 +421,7 @@ struct ZtDavNet {
 #[cfg(libzt)]
 impl crate::webdav::DavNet for ZtDavNet {
     type Stream = ZtStream;
-    fn accept_stream(&mut self, stop: &AtomicBool) -> Option<ZtStream> {
+    fn accept_stream(&mut self, stop: &AtomicBool) -> Option<(ZtStream, crate::webdav::CloseFn)> {
         if stop.load(Ordering::SeqCst) {
             return None;
         }
@@ -431,7 +432,10 @@ impl crate::webdav::DavNet for ZtDavNet {
             std::thread::sleep(Duration::from_millis(100));
             return None;
         }
-        Some(ZtStream::new(cfd))
+        let closer: crate::webdav::CloseFn = Box::new(move || {
+            unsafe { zts_bsd_shutdown(cfd, ZTS_SHUT_RDWR); }
+        });
+        Some((ZtStream::new(cfd), closer))
     }
 }
 

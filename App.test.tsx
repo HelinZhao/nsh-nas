@@ -110,6 +110,13 @@ test("background mode keeps services alive after closing the window", async () =
   await app.press("role:button[设置]");
   expect(app.texts()).toContain("后台任务模式");
   expect(app.texts()).toContain("开机自启");
+  // headless 可能复用持久化配置，开关初始状态不固定，先归一到关闭态。
+  if (app.texts().some((text) => text.includes("关闭窗口时隐藏到系统托盘"))) {
+    await app.press("label:后台任务模式");
+    await app.waitUntil(() =>
+      app.texts().some((text) => text.includes("关闭窗口时退出应用并停止共享服务")),
+    );
+  }
   expect(app.texts()).toContain("关闭窗口时退出应用并停止共享服务。");
 
   await app.press("label:后台任务模式");

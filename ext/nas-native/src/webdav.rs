@@ -92,11 +92,14 @@ pub(crate) trait DavStream: Read + Write + Send + 'static {}
 
 impl<S: Read + Write + Send + 'static> DavStream for S {}
 
+/// 强制关闭某条已建立连接的句柄，用于服务停止时断开 keep-alive 连接。
+pub(crate) type CloseFn = Box<dyn Fn() + Send + Sync>;
+
 /// 网络的 accept 抽象：物理网用 `TcpListener`，虚拟网用 `zts_bsd_*` fd。
 pub(crate) trait DavNet: Send + 'static {
     type Stream: DavStream;
-    /// 返回 `None` 表示无新连接（不阻塞或已到停止条件）。
-    fn accept_stream(&mut self, stop: &AtomicBool) -> Option<Self::Stream>;
+    /// 返回 `(连接, 强制关闭句柄)`；`None` 表示无新连接或已到停止条件。
+    fn accept_stream(&mut self, stop: &AtomicBool) -> Option<(Self::Stream, CloseFn)>;
 }
 
 /// 物理网卡的 WebDAV 监听实现。
@@ -106,7 +109,7 @@ struct TcpDavNet {
 
 impl DavNet for TcpDavNet {
     type Stream = TcpStream;
-    fn accept_stream(&mut self, stop: &AtomicBool) -> Option<TcpStream> {
+    fn accept_stream(&mut self, stop: &AtomicBool) -> Option<(TcpStream, CloseFn)> {
         if stop.load(Ordering::SeqCst) {
             return None;
         }
@@ -114,7 +117,15 @@ impl DavNet for TcpDavNet {
             Ok((stream, _)) => {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
-                Some(stream)
+                // 克隆一份共享底层 socket 的句柄，stop 时 shutdown 它会唤醒
+                // session 线程阻塞中的 read_line，使其退出并关闭 keep-alive 连接。
+                let closer_stream = stream.try_clone().ok();
+                let closer: CloseFn = Box::new(move || {
+                    if let Some(s) = &closer_stream {
+                        let _ = s.shutdown(std::net::Shutdown::Both);
+                    }
+                });
+                Some((stream, closer))
             }
             Err(_) => {
                 std::thread::sleep(Duration::from_millis(100));
@@ -169,18 +180,32 @@ pub(crate) fn spawn_loop<N: DavNet>(
     std::thread::Builder::new()
         .name("nsh-webdav-listen".to_owned())
         .spawn(move || {
+            // 追踪所有活跃连接的强制关闭句柄。服务停止时逐一 shutdown，
+            // 否则浏览器复用的 keep-alive 连接仍会被旧 session 线程响应。
+            let closers: Arc<Mutex<Vec<(u64, CloseFn)>>> = Arc::new(Mutex::new(Vec::new()));
+            let mut next_id: u64 = 1;
             while !stop.load(Ordering::SeqCst) {
-                let Some(stream) = net.accept_stream(&stop) else {
+                let Some((stream, closer)) = net.accept_stream(&stop) else {
                     continue;
                 };
+                let id = next_id;
+                next_id += 1;
+                closers.lock().unwrap().push((id, closer));
                 let o = opts.clone();
                 let l = log.clone();
+                let c = closers.clone();
                 std::thread::Builder::new()
                     .name("nsh-webdav-session".to_owned())
                     .spawn(move || {
                         serve_connection(stream, &o, l.as_ref());
+                        // 连接自然结束时移除对应关闭句柄，避免长期运行列表无限增长。
+                        c.lock().unwrap().retain(|(k, _)| *k != id);
                     })
                     .ok();
+            }
+            // 停止监听后，强制断开所有仍存活的 keep-alive 连接。
+            for (_, closer) in closers.lock().unwrap().drain(..) {
+                closer();
             }
         })
         .expect("启动 WebDAV 监听线程失败")
@@ -1067,6 +1092,64 @@ mod tests {
         assert!(!root.join("sub").exists());
 
         server.stop();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stop_closes_keep_alive_connections() {
+        let base = std::env::temp_dir().join(format!("nsh_webdav_keepalive_{}", std::process::id()));
+        let root = base.join("share");
+        fs::create_dir_all(&root).unwrap();
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let o = WebDavOptions {
+            port,
+            share_dirs: vec![root],
+            username: String::new(),
+            password: String::new(),
+            tls: None,
+        };
+        let server = start(o, Arc::new(|_| {})).unwrap();
+        let addr = ("127.0.0.1", port);
+
+        // 建立一条 keep-alive 连接（不发送 Connection: close），此时 session 线程阻塞在下一次读取。
+        let mut live = TcpStream::connect(addr).unwrap();
+        live.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        live.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        live.flush().unwrap();
+        // 按 Content-Length 把第一个响应（头 + body）完整读走，
+        // 避免已缓冲的响应体残留到 stop 之后误判为「连接未断开」。
+        let mut buf = [0u8; 4096];
+        let mut got = Vec::new();
+        let (header_end, content_len) = loop {
+            let n = live.read(&mut buf).unwrap();
+            assert!(n > 0, "读取响应时连接意外关闭，已收到: {:?}", String::from_utf8_lossy(&got));
+            got.extend_from_slice(&buf[..n]);
+            if let Some(pos) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&got[..pos]);
+                assert!(head.contains("200 OK"), "期望 200 OK，实际: {head}");
+                let len = head
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                    .unwrap_or(0);
+                break (pos + 4, len);
+            }
+        };
+        while got.len() < header_end + content_len {
+            let n = live.read(&mut buf).unwrap();
+            assert!(n > 0, "读取响应体时连接意外关闭");
+            got.extend_from_slice(&buf[..n]);
+        }
+
+        // 停止服务：应主动断开仍存活的 keep-alive 连接。
+        server.stop();
+
+        let second = live.read(&mut buf);
+        assert!(matches!(second, Ok(0) | Err(_)), "停止后旧 keep-alive 连接应断开: {second:?}");
+        assert!(TcpStream::connect(addr).is_err(), "停止后应无法再建立新连接");
+
         let _ = fs::remove_dir_all(&base);
     }
 }
