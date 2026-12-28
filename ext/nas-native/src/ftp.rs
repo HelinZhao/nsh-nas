@@ -243,7 +243,7 @@ impl FtpOptions {
 pub(crate) type LogFn = dyn Fn(&str) + Send + Sync + 'static;
 
 /// 规范化虚拟路径：以 `/` 开头，消解 `.` 与 `..`（不允许越过根）。
-fn normalize_virtual(p: &Path) -> PathBuf {
+pub(crate) fn normalize_virtual(p: &Path) -> PathBuf {
     let mut out = PathBuf::from("/");
     for comp in p.components() {
         match comp {

@@ -9,6 +9,7 @@ mod ftps;
 mod multicast;
 mod netif;
 mod service;
+mod webdav;
 mod shell;
 mod smb;
 mod smb_account;
@@ -64,6 +65,8 @@ pub struct ConfigJs {
     pub background_mode: bool,
     pub ftps_enabled: bool,
     pub smb_temp_account: bool,
+    pub webdav_enabled: bool,
+    pub webdav_port: u16,
 }
 
 /// 后台事件（TSX 对象）。
@@ -180,6 +183,8 @@ impl Nas {
             background_mode: c.background_mode,
             ftps_enabled: c.ftps_enabled,
             smb_temp_account: c.smb_temp_account,
+            webdav_enabled: c.webdav_enabled,
+            webdav_port: c.webdav_port,
         }
     }
 
@@ -226,6 +231,13 @@ impl Nas {
                 },
                 service::AppEvent::FtpState(on) => EventJs {
                     kind: "ftp".into(),
+                    text: String::new(),
+                    detail: String::new(),
+                    on,
+                    is_self: false,
+                },
+                service::AppEvent::WebDavState(on) => EventJs {
+                    kind: "webdav".into(),
                     text: String::new(),
                     detail: String::new(),
                     on,
@@ -488,5 +500,26 @@ impl Nas {
                 .map(|c| c.password.clone())
                 .unwrap_or_default(),
         }
+    }
+
+    /// 开启/关闭 WebDAV 服务（物理网 + ZeroTier 虚拟网）。
+    pub fn set_webdav(enabled: bool) -> Result<(), String> {
+        manager().set_webdav(enabled)
+    }
+
+    /// 设置 WebDAV 监听端口（1-65535），运行中会自动重启生效。
+    pub fn set_webdav_port(port: u16) -> Result<(), String> {
+        if port == 0 {
+            return Err("端口需在 1-65535 之间".into());
+        }
+        let mgr = manager();
+        let mut cfg = mgr.config();
+        cfg.webdav_port = port;
+        mgr.set_config(cfg.clone())?;
+        if cfg.webdav_enabled {
+            mgr.set_webdav(false)?;
+            mgr.set_webdav(true)?;
+        }
+        Ok(())
     }
 }

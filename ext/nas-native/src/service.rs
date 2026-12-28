@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::discovery::{channel, Discovery, DiscoveryEvent};
 use crate::ftp::{start as ftp_start, FtpOptions, FtpServer};
 use crate::ftps;
+use crate::webdav::{self, WebDavOptions, WebDavServer};
 use crate::netif;
 use crate::zt::{self, ZtFtpService};
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,8 @@ pub enum AppEvent {
     Log(String),
     /// FTP 运行状态变化。
     FtpState(bool),
+    /// WebDAV 运行状态变化。
+    WebDavState(bool),
     /// mDNS 注册状态变化。
     MdnsState(bool),
     /// ZeroTier 状态变化（节点在线 / 已入网）。
@@ -42,7 +45,9 @@ pub struct ServiceManager {
 struct Inner {
     config: Config,
     ftp: Option<FtpServer>,
+    webdav: Option<WebDavServer>,
     zt_ftp: Option<ZtFtpService>,
+    zt_webdav: Option<ZtFtpService>,
     zt_smb: Option<ZtFtpService>,
     zt_net_id: Option<u64>,
     discovery: Option<Discovery>,
@@ -59,7 +64,9 @@ impl ServiceManager {
             inner: Mutex::new(Inner {
                 config: Config::load(),
                 ftp: None,
+                webdav: None,
                 zt_ftp: None,
+                zt_webdav: None,
                 zt_smb: None,
                 zt_net_id: None,
                 discovery: None,
@@ -208,6 +215,90 @@ impl ServiceManager {
         let _ = self.tx.send(AppEvent::FtpState(false));
     }
 
+    /// 构造 WebDAV 服务选项（目录与认证、TLS 与 FTP 共用）。
+    fn webdav_options(cfg: &Config) -> Result<WebDavOptions, String> {
+        let dirs: Vec<std::path::PathBuf> = cfg
+            .effective_dirs()
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        let tls = if cfg.ftps_enabled {
+            Some(ftps::server_config(cfg)?)
+        } else {
+            None
+        };
+        Ok(WebDavOptions {
+            port: cfg.webdav_port,
+            share_dirs: dirs,
+            username: cfg.username.clone(),
+            password: cfg.password.clone(),
+            tls,
+        })
+    }
+
+    /// 按 WebDAV 开关与 ZeroTier 入网状态同步虚拟网 WebDAV。
+    fn sync_zt_webdav(inner: &mut Inner, tx: &std::sync::mpsc::Sender<AppEvent>) {
+        let should_run = inner.webdav.is_some() && inner.zt_net_id.is_some();
+        if !should_run {
+            if let Some(svc) = inner.zt_webdav.take() {
+                svc.stop();
+            }
+            return;
+        }
+        if inner.zt_webdav.is_some() {
+            return;
+        }
+        let net_id = inner.zt_net_id.unwrap();
+        let opts = match Self::webdav_options(&inner.config) {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = tx.send(AppEvent::Log(format!("虚拟网 WebDAV 配置失败: {e}")));
+                return;
+            }
+        };
+        let log_tx = tx.clone();
+        let log = move |msg: &str| {
+            let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
+        };
+        match zt::start_webdav(net_id, opts, Arc::new(log)) {
+            Ok(svc) => inner.zt_webdav = Some(svc),
+            Err(e) => {
+                let _ = tx.send(AppEvent::Log(format!("虚拟网 WebDAV 启动失败: {e}")));
+            }
+        }
+    }
+
+    /// 开启/关闭 WebDAV 服务（物理网 + ZeroTier 虚拟网）。
+    pub fn set_webdav(&self, enabled: bool) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut cfg = inner.config.clone();
+        if enabled {
+            if inner.webdav.is_none() {
+                let opts = Self::webdav_options(&cfg)?;
+                let log_tx = self.tx.clone();
+                let log = move |msg: &str| {
+                    let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
+                };
+                let server = webdav::start(opts, Arc::new(log))?;
+                inner.webdav = Some(server);
+            }
+            cfg.webdav_enabled = true;
+        } else {
+            if let Some(server) = inner.webdav.take() {
+                server.stop();
+            }
+            if let Some(svc) = inner.zt_webdav.take() {
+                svc.stop();
+            }
+            cfg.webdav_enabled = false;
+        }
+        cfg.save()?;
+        inner.config = cfg;
+        Self::sync_zt_webdav(&mut inner, &self.tx);
+        let _ = self.tx.send(AppEvent::WebDavState(enabled));
+        Ok(())
+    }
+
     /// 设置 ZeroTier 网络 ID（16 位十六进制；空串表示离开）。
     pub fn set_zt_network(&self, id_str: String) -> Result<(), String> {
         let trimmed = id_str.trim().replace(['-', ' '], "");
@@ -243,6 +334,7 @@ impl ServiceManager {
             let _ = self.tx.send(AppEvent::ZtState(new_id.is_some()));
         }
         Self::sync_zt_smb(&mut inner, &self.tx);
+        Self::sync_zt_webdav(&mut inner, &self.tx);
         let mut cfg = inner.config.clone();
         cfg.zt_network_id = new_id.map(|id| format!("{id:016x}")).unwrap_or_default();
         cfg.save()?;
@@ -290,6 +382,9 @@ impl ServiceManager {
     pub fn zt_status(&self) -> (bool, String, String, String) {
         let inner = self.inner.lock().unwrap();
         let online = zt::is_online();
+        if let Some(notice) = zt::take_startup_notice() {
+            let _ = self.tx.send(AppEvent::Log(notice.to_owned()));
+        }
         let node = zt::node_id();
         let (net_str, ip) = match inner.zt_net_id {
             Some(id) => (format!("{id:016x}"), zt::virtual_ip(id)),
@@ -352,6 +447,12 @@ impl ServiceManager {
         } else if !cfg.ftp_enabled && self.is_ftp_running() {
             self.stop_ftp();
         }
+        // WebDAV。
+        if cfg.webdav_enabled && !self.inner.lock().unwrap().webdav.is_some() {
+            self.set_webdav(true)?;
+        } else if !cfg.webdav_enabled && self.inner.lock().unwrap().webdav.is_some() {
+            self.set_webdav(false)?;
+        }
         // mDNS。
         let mdns_on = self.inner.lock().unwrap().discovery.is_some();
         if cfg.mdns_enabled && !mdns_on {
@@ -399,6 +500,7 @@ impl ServiceManager {
         {
             let mut inner = self.inner.lock().unwrap();
             Self::sync_zt_smb(&mut inner, &self.tx);
+            Self::sync_zt_webdav(&mut inner, &self.tx);
         }
         Ok(())
     }
@@ -420,6 +522,12 @@ impl ServiceManager {
         self.stop_mdns();
         let mut inner = self.inner.lock().unwrap();
         if let Some(svc) = inner.zt_smb.take() {
+            svc.stop();
+        }
+        if let Some(server) = inner.webdav.take() {
+            server.stop();
+        }
+        if let Some(svc) = inner.zt_webdav.take() {
             svc.stop();
         }
     }

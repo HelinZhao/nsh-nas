@@ -21,6 +21,9 @@ const ZTS_SO_REUSEADDR: c_int = 0x0004;
 const ZTS_SHUT_WR: c_int = 0x1;
 const ZTS_IP_MAX_STR_LEN: c_uint = 46;
 const ZTS_NETWORK_STATUS_OK: c_int = 1;
+/// ZeroTier 默认 UDP 端口；与官方 ZeroTier One 客户端冲突时切换。
+const ZTS_DEFAULT_PORT: u16 = 9993;
+const ZTS_BACKUP_PORT: u16 = 19993;
 
 #[repr(C)]
 struct zts_in_addr {
@@ -39,6 +42,7 @@ struct zts_sockaddr_in {
 #[cfg(libzt)]
 unsafe extern "C" {
     fn zts_init_from_storage(path: *const c_char) -> c_int;
+    fn zts_init_set_port(port: u16) -> c_int;
     fn zts_node_start() -> c_int;
     fn zts_node_stop() -> c_int;
     fn zts_node_is_online() -> c_int;
@@ -59,6 +63,27 @@ unsafe extern "C" {
     fn zts_bsd_close(fd: c_int) -> c_int;
 }
 
+/// 检测 UDP 端口是否已被其他进程（如官方 ZeroTier One）占用。
+fn udp_port_in_use(port: u16) -> bool {
+    use std::net::UdpSocket;
+    matches!(
+        UdpSocket::bind(("0.0.0.0", port)),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse
+    )
+}
+
+/// 启动时的端口提示（如 9993 冲突换端口），供上层写入日志。
+static PORT_NOTICE: OnceLock<String> = OnceLock::new();
+static NOTICE_EMITTED: AtomicBool = AtomicBool::new(false);
+
+/// 取出节点启动时的端口切换提示（仅返回一次，避免重复刷日志）。
+pub fn take_startup_notice() -> Option<&'static str> {
+    if NOTICE_EMITTED.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    PORT_NOTICE.get().map(|s| s.as_str())
+}
+
 /// 初始化并启动 ZeroTier 节点（进程内只调用一次）。
 #[cfg(libzt)]
 fn ensure_node_started() -> Result<(), String> {
@@ -76,6 +101,16 @@ fn ensure_node_started() -> Result<(), String> {
             let err = unsafe { zts_init_from_storage(path.as_ptr()) };
             if err != ZTS_ERR_OK {
                 return Err(format!("zts_init_from_storage 失败: {err}"));
+            }
+            // 官方 ZeroTier One 默认占用 UDP 9993；被占时换备用端口，避免节点启动失败。
+            if udp_port_in_use(ZTS_DEFAULT_PORT) {
+                let set = unsafe { zts_init_set_port(ZTS_BACKUP_PORT) };
+                if set != ZTS_ERR_OK {
+                    return Err(format!("zts_init_set_port({ZTS_BACKUP_PORT}) 失败: {set}"));
+                }
+                let _ = PORT_NOTICE.set(format!(
+                    "UDP {ZTS_DEFAULT_PORT} 已被占用（可能安装了官方 ZeroTier），内置节点已切换至 {ZTS_BACKUP_PORT}"
+                ));
             }
             let err = unsafe { zts_node_start() };
             if err != ZTS_ERR_OK {
@@ -375,6 +410,102 @@ pub fn start_ftp(net_id: u64, opts: FtpOptions, log: Arc<LogFn>) -> Result<ZtFtp
     Ok(ZtFtpService { stop })
 }
 
+/// ZeroTier 虚拟网上的 WebDAV 监听适配器（实现 `webdav::DavNet`）。
+#[cfg(libzt)]
+struct ZtDavNet {
+    fd: c_int,
+    stop: Arc<AtomicBool>,
+}
+
+#[cfg(libzt)]
+impl crate::webdav::DavNet for ZtDavNet {
+    type Stream = ZtStream;
+    fn accept_stream(&mut self, stop: &AtomicBool) -> Option<ZtStream> {
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut peer = sockaddr("0.0.0.0", 0).unwrap();
+        let mut len = std::mem::size_of::<zts_sockaddr_in>() as u32;
+        let cfd = unsafe { zts_bsd_accept(self.fd, &mut peer, &mut len) };
+        if cfd < 0 {
+            std::thread::sleep(Duration::from_millis(100));
+            return None;
+        }
+        Some(ZtStream::new(cfd))
+    }
+}
+
+#[cfg(libzt)]
+impl Drop for ZtDavNet {
+    fn drop(&mut self) {
+        unsafe { zts_bsd_close(self.fd); }
+    }
+}
+
+/// 在 ZeroTier 虚拟 IP 上启动 WebDAV 监听（复用物理网 WebDAV 会话逻辑）。
+#[cfg(libzt)]
+pub fn start_webdav(
+    net_id: u64,
+    opts: crate::webdav::WebDavOptions,
+    log: Arc<LogFn>,
+) -> Result<ZtFtpService, String> {
+    ensure_node_started()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_inner = stop.clone();
+
+    std::thread::Builder::new()
+        .name("nsh-zt-webdav".to_owned())
+        .spawn(move || {
+            let mut ip = String::new();
+            for _ in 0..100 {
+                if stop_inner.load(Ordering::SeqCst) {
+                    return;
+                }
+                if unsafe { zts_net_get_status(net_id) } == ZTS_NETWORK_STATUS_OK {
+                    ip = virtual_ip(net_id);
+                    if !ip.is_empty() {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if ip.is_empty() {
+                log("ZeroTier 尚未获得虚拟 IP，虚拟网 WebDAV 未启动");
+                return;
+            }
+            let fd = unsafe { zts_bsd_socket(ZTS_AF_INET, ZTS_SOCK_STREAM, 0) };
+            if fd < 0 {
+                log(&format!("WebDAV zts_bsd_socket 失败: {fd}"));
+                return;
+            }
+            let one: c_int = 1;
+            unsafe {
+                zts_bsd_setsockopt(fd, ZTS_SOL_SOCKET, ZTS_SO_REUSEADDR, &one as *const _ as *const c_void, 4);
+            }
+            let addr = match sockaddr(&ip, opts.port) {
+                Some(a) => a,
+                None => {
+                    log(&format!("无效的虚拟 IP: {ip}"));
+                    unsafe { zts_bsd_close(fd); }
+                    return;
+                }
+            };
+            let err = unsafe { zts_bsd_bind(fd, &addr, std::mem::size_of::<zts_sockaddr_in>() as u32) };
+            if err != ZTS_ERR_OK || unsafe { zts_bsd_listen(fd, 8) } != ZTS_ERR_OK {
+                log(&format!("虚拟网 WebDAV 绑定失败: {ip}:{} (err={err})", opts.port));
+                unsafe { zts_bsd_close(fd); }
+                return;
+            }
+            log(&format!("ZeroTier 虚拟网 WebDAV 监听 {ip}:{}", opts.port));
+            let net = ZtDavNet { fd, stop: stop_inner.clone() };
+            // spawn_loop 在当前线程运行 accept 循环直到 stop 置位，随后 net 释放并关闭 fd。
+            crate::webdav::spawn_loop(net, opts, log, stop_inner);
+        })
+        .map_err(|e| format!("启动虚拟网 WebDAV 线程失败: {e}"))?;
+
+    Ok(ZtFtpService { stop })
+}
+
 /// 在 ZeroTier 虚拟 IP 的 445 端口上做 TCP 透明代理，把 SMB 流量转发到本机系统 SMB 服务。
 ///
 /// Windows 系统 SMB（LanmanServer）是独立系统服务，无法直接加入 libzt 用户态网络；
@@ -461,6 +592,10 @@ pub struct ZtFtpService;
 impl ZtFtpService { pub fn stop(&self) {} }
 #[cfg(not(libzt))]
 pub fn start_ftp(_: u64, _: FtpOptions, _: Arc<LogFn>) -> Result<ZtFtpService, String> {
+    Err("当前平台未配置 libzt 原生库".into())
+}
+#[cfg(not(libzt))]
+pub fn start_webdav(_: u64, _: crate::webdav::WebDavOptions, _: Arc<LogFn>) -> Result<ZtFtpService, String> {
     Err("当前平台未配置 libzt 原生库".into())
 }
 

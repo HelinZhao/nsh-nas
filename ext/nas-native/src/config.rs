@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 /// FTP 服务端口（非特权端口，全平台无需管理员权限）。
 pub const DEFAULT_FTP_PORT: u16 = 2121;
+pub const DEFAULT_WEBDAV_PORT: u16 = 8080;
 /// mDNS 服务类型。
 pub const SERVICE_TYPE: &str = "_nasapp._tcp.local.";
 /// 无法读取设备名称时的回退实例名。
@@ -76,6 +77,16 @@ pub struct Config {
     /// SMB 开启时同时创建仅限分享目录的 Windows 临时专用账号。
     #[serde(default)]
     pub smb_temp_account: bool,
+    /// 是否启用 WebDAV 服务。
+    #[serde(default)]
+    pub webdav_enabled: bool,
+    /// WebDAV 监听端口（默认 8080）。
+    #[serde(default = "default_webdav_port")]
+    pub webdav_port: u16,
+}
+
+fn default_webdav_port() -> u16 {
+    DEFAULT_WEBDAV_PORT
 }
 
 impl Default for Config {
@@ -96,6 +107,8 @@ impl Default for Config {
             background_mode: false,
             ftps_enabled: false,
             smb_temp_account: false,
+            webdav_enabled: false,
+            webdav_port: DEFAULT_WEBDAV_PORT,
         }
     }
 }

@@ -7,12 +7,13 @@ Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现。界面
 ## 功能
 
 - **FTP 服务**：被动模式（PASV/EPSV）、目录浏览、上传下载删除、访问密码认证、防目录穿越
+- **WebDAV 服务**：基于 HTTP/1.1 的 WebDAV（RFC 4918），支持 PROPFIND / GET / HEAD / PUT / DELETE / MKCOL / COPY / MOVE / LOCK / UNLOCK / OPTIONS 与 Range 断点续传；与 FTP 共用多目录映射、Basic 认证与 FTPS 自签证书（开启 FTPS 时 WebDAV 走 HTTPS）。默认端口 8080，可在“分享目录”页修改；物理网与 ZeroTier 虚拟网同时监听，浏览器或网盘客户端可直接连接
 - **FTPS 传输加密**：安全页可开启显式 FTPS（`AUTH TLS` / `PBSZ` / `PROT P`），控制通道与被动数据通道均使用 TLS，明文登录会被拒绝；首次启用自动生成自签证书并显示 SHA-256 指纹，证书位于 `%APPDATA%\NSH-NAS\ftps\cert.pem`。物理网与 ZeroTier 虚拟网 FTP 共用同一套 FTPS 配置；本机地址或已知虚拟 IP 变化时会换发证书
 - **多分享目录**：通过系统文件夹选择器添加多个目录，FTP 根目录下以文件夹名呈现
 - **分享目录操作**：每个分享目录提供“打开”按钮，直接调用系统文件资源管理器打开该目录；也支持移除
 - **mDNS 自动发现**：广播 `_nasapp._tcp.local.`，浏览局域网设备并标出本机
-- **ZeroTier 虚拟网（M5）**：内置 libzt 用户态栈，输入 16 位网络 ID 加入 ZeroTier 网络；FTP 同时监听物理网与虚拟 IP，实现双网访问
-- **Windows SMB 共享（M6）**：通过 netapi32 把分享目录发布为系统文件共享；SMB 同时支持物理网与 ZeroTier 虚拟网——虚拟网侧在 libzt 虚拟 IP:445 上做 TCP 透明代理转发到本机系统 SMB。非管理员运行时点开启会弹确认框，确认后通过 UAC 以管理员身份重启应用并自动开启 SMB（Windows 无法原地提权）；安卓端虚拟网 SMB 需 Root 另议
+- **ZeroTier 虚拟网（M5）**：内置 libzt 用户态栈，输入 16 位网络 ID 加入 ZeroTier 网络；FTP、SMB、WebDAV 同时监听物理网与虚拟 IP，实现双网访问。启动时若 UDP 9993 已被官方 ZeroTier 客户端占用，内置节点自动切换至 19993 并记录日志提示
+- **Windows SMB 共享（M6）**：通过 netapi32 把分享目录发布为系统文件共享；SMB 同时支持物理网与 ZeroTier 虚拟网——虚拟网侧在 libzt 虚拟 IP:445 上做 TCP 透明代理转发到本机系统 SMB。非管理员运行时点开启会弹确认框，确认后通过 UAC 以管理员身份重启应用并自动开启 SMB（Windows 无法原地提权）。Android 端未提供 SMB 后端：系统没有原生 SMB 服务端，Root 只解决绑定 445 这类特权端口，真正缺的是能应答 SMB 请求的服务端；Android 免 Root 文件共享请使用 WebDAV
 - **SMB 临时专用账号**：SMB 开启后可在“安全”页创建每次随机命名的本地临时账号，随机 20 位密码只保存在进程内存中，并通过 `icacls` 仅授予分享目录 Modify 权限（不加入管理员组）；界面展示用户名、密码及 SMB 连接地址。关闭 SMB/退出应用/下次启动时自动撤销目录权限并删除账号；异常强退遗留的账号与授权会在下次管理员启动时回收
 - **局域网发现刷新**：mDNS 持续浏览并实时接收设备事件；应用每 10 秒主动重新查询一次，也可点击右上角“刷新局域网”立即查询
 - **后台任务模式**：关闭主窗口后隐藏到系统托盘，FTP、mDNS、ZeroTier 与 SMB 服务继续运行；单击托盘图标或从托盘菜单恢复主窗口，托盘菜单可退出应用
@@ -51,7 +52,7 @@ Android mDNS 启停时会通过 JNI 获取 `WifiManager.MulticastLock`，`nsh.js
 `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE`。Android 的“添加分享目录”使用应用内目录浏览器：
 需要在系统设置中为本应用开启 `MANAGE_EXTERNAL_STORAGE`（所有文件访问），授权后直接共享原目录，
 不经过 NSH 的复制式 SAF 选择器。目录浏览器会在“存储位置”中列出内部存储和已挂载的 SD 卡等外置卷
-（`/storage/*`），可跨卷直接选择目录。Android SMB 后端与后台前台服务仍未接入。
+（`/storage/*`），可跨卷直接选择目录。Android 版未提供 SMB 后端（系统无原生 SMB 服务端，Root 仅能解决绑定 445 特权端口，无法提供 SMB 服务端；免 Root 共享请用 WebDAV），后台前台服务也未接入。
 实例名称默认取设备名：Windows 使用 `COMPUTERNAME`，Android 使用系统设备名称（如 `TB321FU`）；
 旧版默认值 `NSH-NAS` 会自动迁移。Android 版暂不支持开机自启动和托盘后台模式，设置页会显示准确说明。
 
@@ -73,6 +74,7 @@ ext/nas-native/          Rust nshm 模块（nas-native）
   src/config.rs          配置持久化（%APPDATA%\NSH-NAS\config.json）
   src/ftp.rs             轻量 FTP/FTPS 服务端（多目录映射，FtpNet 抽象，AUTH TLS / PROT P）
   src/ftps.rs            自签证书生成、SAN/IP 变更换证、SHA-256 指纹与 rustls 配置
+  src/webdav.rs          WebDAV 服务端（HTTP/1.1 + RFC 4918，DavNet 抽象，物理网与虚拟网共用）
   src/zt.rs              libzt FFI 与虚拟网 FTP（复用 FTP 命令逻辑）
   src/smb.rs             Windows 系统 SMB 共享管理（netapi32 FFI）
   src/smb_account.rs     SMB 临时账号、随机凭据、ACL 授权与自动清理
@@ -94,7 +96,7 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 ## 配置
 
 配置保存在 `%APPDATA%\NSH-NAS\config.json`（Windows）或 `~/.config/NSH-NAS/config.json`：
-`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`、`ftps_enabled`、`smb_temp_account`。
+`instance_name`、`ftp_port`（默认 2121）、`share_dirs`、`ftp_enabled`、`mdns_enabled`、`username`、`password`、`appearance`、`zt_network_id`、`smb_enabled`、`background_mode`、`ftps_enabled`、`smb_temp_account`、`webdav_enabled`、`webdav_port`（默认 8080）。
 
 外观偏好（跟随系统 / 浅色 / 深色）单独存在应用 Storage 的 `appearance` 键。
 

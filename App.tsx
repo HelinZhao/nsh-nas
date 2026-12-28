@@ -151,6 +151,8 @@ function App() {
   const smbStatus = signal<SmbStatusJs>(Nas.smbStatus());
   const smbOn = signal(cfg().smbEnabled);
   const smbTempOn = signal(cfg().smbTempAccount);
+  const webdavOn = signal(cfg().webdavEnabled);
+  const webdavPort = signal(cfg().webdavPort);
   const ftpsOn = signal(cfg().ftpsEnabled);
   const ftpsInfo = signal<FtpsInfoJs>(Nas.ftpsInfo());
   const backgroundMode = signal(cfg().backgroundMode);
@@ -262,6 +264,9 @@ function App() {
       switch (ev.kind) {
         case "ftp":
           ftpOn.set(ev.on);
+          break;
+        case "webdav":
+          webdavOn.set(ev.on);
           break;
         case "mdns":
           mdnsOn.set(ev.on);
@@ -405,6 +410,26 @@ function App() {
       ftpOn.set(checked);
     } catch (e) {
       logs.update((l) => [...l, `FTP 切换失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const toggleWebdav = (checked: boolean) => {
+    try {
+      Nas.setWebdav(checked);
+      webdavOn.set(checked);
+      logs.update((l) => [...l, checked ? "WebDAV 服务已开启" : "WebDAV 服务已关闭"].slice(-100));
+    } catch (e) {
+      logs.update((l) => [...l, `WebDAV 切换失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  const saveWebdavPort = () => {
+    try {
+      Nas.setWebdavPort(webdavPort());
+      logs.update((l) => [...l, `WebDAV 端口已设为 ${webdavPort()}`].slice(-100));
+    } catch (e) {
+      webdavPort.set(cfg().webdavPort);
+      logs.update((l) => [...l, `WebDAV 端口设置失败: ${String(e)}`].slice(-100));
     }
   };
 
@@ -827,15 +852,26 @@ function App() {
                 <ToggleRow
                   title="SMB 文件共享"
                   description={
-                    !smbStatus().serviceRunning
-                      ? "系统 SMB 服务未运行"
-                      : !smbStatus().admin
-                        ? "需以管理员身份运行以创建共享"
-                        : `${smbStatus().shares.length} 个共享 · 物理网 + ZeroTier`
+                    isAndroid
+                      ? "Android 无系统 SMB 服务端，免 Root 共享请用 WebDAV"
+                      : !smbStatus().serviceRunning
+                        ? "系统 SMB 服务未运行"
+                        : !smbStatus().admin
+                          ? "需以管理员身份运行以创建共享"
+                          : `${smbStatus().shares.length} 个共享 · 物理网 + ZeroTier`
                   }
                   checked={smbOn()}
+                  disabled={isAndroid}
                   onChange={toggleSmb}
                   testID="smb-toggle"
+                />
+                <Divider />
+                <ToggleRow
+                  title="WebDAV 服务"
+                  description={`监听 0.0.0.0:${webdavPort()}，浏览器/网盘直连${ftpsOn() ? "（HTTPS）" : ""}`}
+                  checked={webdavOn()}
+                  onChange={toggleWebdav}
+                  testID="webdav-toggle"
                 />
               </View>
             </Card>
@@ -850,6 +886,7 @@ function App() {
                 <KeyValue label="认证方式" value={username() ? `账号 ${username()}` : password() ? "密码访问" : "匿名访问"} />
                 <KeyValue label="传输加密" value={ftpsOn() ? "FTPS · 强制 TLS" : "明文 FTP"} />
                 <KeyValue label="SMB 共享" value={smbOn() ? `${smbStatus().shares.length} 个共享` : "未开启"} />
+                <KeyValue label="WebDAV 地址" value={`${ftpsOn() ? "https" : "http"}://${primaryIp()}:${webdavPort()}`} mono />
               </View>
               <View class="flex-row flex-wrap gap-2">
                 <ActionButton label="管理分享目录" small onPress={() => tab.set("shares")} />
@@ -1077,6 +1114,17 @@ function App() {
             <Field label="实例名称">
               <TextInput value={cfg().instanceName} onChange={() => {}} editable={false} accessibilityLabel="实例名称" />
             </Field>
+            <Field label="WebDAV 端口" hint="1-65535，修改后立即生效">
+              <TextInput
+                value={String(webdavPort())}
+                onChange={(v) => webdavPort.set(Number(v) || 0)}
+                accessibilityLabel="WebDAV 端口"
+                testID="webdav-port-input"
+              />
+            </Field>
+            <View class="flex-row flex-wrap gap-2">
+              <ActionButton label="保存端口" small tone="primary" onPress={saveWebdavPort} />
+            </View>
             <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
               <Text class="text-[11px] leading-5 text-muted-foreground">
                 FTP 根目录会显示每个分享文件夹的名称；修改端口或目录后，正在运行的 FTP 服务会自动重启。
@@ -1137,7 +1185,7 @@ function App() {
               </View>
               <View class="rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
                 <Text class="text-[11px] leading-5 text-muted-foreground">
-                  加入后，FTP 与 SMB 会同时监听物理网与 ZeroTier 虚拟 IP（分别需对应服务开启）。
+                  加入后，FTP、SMB 与 WebDAV 会同时监听物理网与 ZeroTier 虚拟 IP（分别需对应服务开启）。
                 </Text>
               </View>
             </Card>

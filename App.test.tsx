@@ -8,7 +8,7 @@ test("renders navigation and overview", async () => {
     "NSH NAS",
     "概览", "分享目录", "网络", "安全", "日志", "设置",
     "服务控制", "访问信息", "FTP 服务", "mDNS 自动发现", "SMB 文件共享",
-    "ZeroTier 虚拟 IP",
+    "WebDAV 服务", "WebDAV 地址", "ZeroTier 虚拟 IP",
   ]) {
     expect(texts).toContain(label);
   }
@@ -20,6 +20,8 @@ test("navigates to each section", async () => {
   await app.press("role:button[分享目录]");
   expect(app.texts().some((line) => line.includes("添加分享目录"))).toBe(true);
   expect(app.texts()).toContain("服务参数");
+  expect(app.texts()).toContain("WebDAV 端口");
+  expect(app.texts()).toContain("保存端口");
 
   await app.press("role:button[网络]");
   expect(app.texts()).toContain("ZeroTier 虚拟网");
@@ -46,6 +48,24 @@ test("asks for elevation when enabling SMB without admin rights", async () => {
   await app.waitUntil(() => app.dialogs().length > 0);
   expect(app.dialogs()[0].title).toBe("需要管理员权限");
   expect(app.dialogs()[0].buttons).toContain("确定并提权");
+});
+
+test("toggles WebDAV service and updates its port", async () => {
+  const app = await open("./App.tsx", { locale: "zh-CN", platform: "windows" });
+  expect(app.texts()).toContain("WebDAV 服务");
+  // headless 可能复用持久化配置，开关初始状态不固定，故断言点击产生对应切换日志。
+  await app.press("label:WebDAV 服务");
+  await app.press("role:button[日志]");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t === "WebDAV 服务已开启" || t === "WebDAV 服务已关闭"),
+  );
+
+  await app.press("role:button[分享目录]");
+  await app.press("role:button[保存端口]");
+  await app.press("role:button[日志]");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("WebDAV 端口已设为")));
+  // 端口来自持久化配置，不写死具体数值，只校验保存日志格式正确。
+  expect(app.texts().some((t) => /WebDAV 端口已设为 \d+/.test(t))).toBe(true);
 });
 
 test("switches appearance and keeps the choice in storage", async () => {
@@ -110,6 +130,7 @@ test("background mode keeps services alive after closing the window", async () =
 
 test("Android settings explain startup limits without Windows-only controls", async () => {
   const app = await open("./App.tsx", { locale: "zh-CN", platform: "android" });
+  expect(app.texts().some((text) => text.includes("Android 无系统 SMB 服务端"))).toBe(true);
   await app.press("role:button[设置]");
   expect(app.texts()).toContain("Android 的进程与启动由系统管理");
   expect(app.texts().some((text) => text.includes("Android 版暂不支持开机自启动"))).toBe(true);
