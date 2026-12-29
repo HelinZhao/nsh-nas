@@ -747,40 +747,8 @@ impl ServiceManager {
         self.set_config(cfg)
     }
 
-    /// 添加一个分享目录（自动去重、创建目录、保存配置）。
-    pub fn add_share_dir(&self, path: String) -> Result<(), String> {
-        let mut cfg = self.config();
-        let dirs = cfg.effective_dirs();
-        if dirs.iter().any(|d| d == &path) {
-            return Ok(());
-        }
-        std::fs::create_dir_all(&path).map_err(|e| format!("无法创建目录: {e}"))?;
-        let mut dirs = dirs;
-        dirs.push(path);
-        cfg.share_dirs = dirs;
-        self.set_config(cfg)
-    }
-
-    /// 删除一个分享目录。
-    pub fn remove_share_dir(&self, path: String) -> Result<(), String> {
-        let mut cfg = self.config();
-        cfg.share_dirs.retain(|d| d != &path);
-        cfg.readonly_dirs.retain(|d| d != &path);
-        self.set_config(cfg)
-    }
-
-    /// 设置某个分享目录的只读权限（只读对其所有子目录生效）。
-    /// FTP/WebDAV/SMB 在启动时快照目录权限，变更后需重启已运行的服务。
-    pub fn set_share_readonly(&self, path: String, read_only: bool) -> Result<(), String> {
-        let mut cfg = self.config();
-        if !cfg.effective_dirs().contains(&path) {
-            return Err("该目录不在分享目录中".to_owned());
-        }
-        cfg.readonly_dirs.retain(|d| d != &path);
-        if read_only {
-            cfg.readonly_dirs.push(path);
-        }
-        self.set_config(cfg.clone())?;
+    /// 分享目录增删/权限切换后，让所有已启用的文件协议按新配置重建（含各自 ZT 代理）。
+    fn restart_file_services(&self, cfg: &Config) -> Result<(), String> {
         let mut errors = Vec::new();
         if cfg.ftp_enabled {
             self.stop_ftp();
@@ -800,7 +768,7 @@ impl ServiceManager {
             {
                 let mut inner = self.inner.lock().unwrap();
                 Self::stop_smb_userspace(&mut inner);
-                if let Err(e) = Self::start_smb_userspace(&mut inner, &cfg, &self.tx) {
+                if let Err(e) = Self::start_smb_userspace(&mut inner, cfg, &self.tx) {
                     errors.push(format!("Android SMB 重启失败: {e}"));
                 } else if let Some(svc) = inner.zt_smb.take() {
                     svc.stop();
@@ -825,6 +793,45 @@ impl ServiceManager {
         } else {
             Err(errors.join("; "))
         }
+    }
+
+    /// 添加一个分享目录（自动去重、创建目录、保存配置并刷新已运行的文件服务）。
+    pub fn add_share_dir(&self, path: String) -> Result<(), String> {
+        let mut cfg = self.config();
+        let dirs = cfg.effective_dirs();
+        if dirs.iter().any(|d| d == &path) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&path).map_err(|e| format!("无法创建目录: {e}"))?;
+        let mut dirs = dirs;
+        dirs.push(path);
+        cfg.share_dirs = dirs;
+        self.set_config(cfg.clone())?;
+        self.restart_file_services(&cfg)
+    }
+
+    /// 删除一个分享目录，并刷新已运行的文件服务。
+    pub fn remove_share_dir(&self, path: String) -> Result<(), String> {
+        let mut cfg = self.config();
+        cfg.share_dirs.retain(|d| d != &path);
+        cfg.readonly_dirs.retain(|d| d != &path);
+        self.set_config(cfg.clone())?;
+        self.restart_file_services(&cfg)
+    }
+
+    /// 设置某个分享目录的只读权限（只读对其所有子目录生效）。
+    /// FTP/WebDAV/SMB 在启动时快照目录权限，变更后需重启已运行的服务。
+    pub fn set_share_readonly(&self, path: String, read_only: bool) -> Result<(), String> {
+        let mut cfg = self.config();
+        if !cfg.effective_dirs().contains(&path) {
+            return Err("该目录不在分享目录中".to_owned());
+        }
+        cfg.readonly_dirs.retain(|d| d != &path);
+        if read_only {
+            cfg.readonly_dirs.push(path);
+        }
+        self.set_config(cfg.clone())?;
+        self.restart_file_services(&cfg)
     }
 
     /// 设置 FTP / WebDAV / 远程管理的访问凭据（都为空表示匿名；

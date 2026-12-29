@@ -620,7 +620,6 @@ function App() {
         nas.addShareDir(listing.path);
         const currentDirs = shareDirs();
         if (!currentDirs.includes(listing.path)) shareDirs.set([...currentDirs, listing.path]);
-        restartFtpIfRunning();
         logs.update((l) => [...l, `已添加分享目录: ${listing.path}`].slice(-100));
       }
       closeDirectoryPicker();
@@ -674,7 +673,6 @@ function App() {
       }
       if (paths.length > 0) {
         shareDirs.set(nas.config().shareDirs);
-        restartFtpIfRunning();
         logs.update((l) => [...l, `已添加 ${paths.length} 个分享目录`].slice(-100));
       }
     } catch (e) {
@@ -688,7 +686,6 @@ function App() {
     try {
       nas.removeShareDir(path);
       shareDirs.set(nas.config().shareDirs);
-      restartFtpIfRunning();
     } catch (e) {
       logs.update((l) => [...l, `删除目录失败: ${String(e)}`].slice(-100));
     }
@@ -1092,7 +1089,7 @@ function App() {
     };
     const title = () => {
       if (dirPickerMode() === "web") return "选择 Web 管理界面目录";
-      return isAndroidSource() ? "添加 Android 分享目录" : "选择 NAS 上的分享目录";
+      return isAndroidSource() || androidStorage().supported ? "添加 Android 分享目录" : "选择 NAS 上的分享目录";
     };
     const subtitle = () => {
       if (needsGrant()) {
@@ -1100,8 +1097,14 @@ function App() {
           ? "先允许“所有文件访问”，才能读取设备上的 Web 界面目录"
           : "先允许“所有文件访问”，才能读取设备上的原目录";
       }
+      if (!isAndroidSource() && androidStorage().supported && !androidStorage().granted) {
+        return "请先在 NAS 设备上允许本应用的“所有文件访问”权限，再浏览 Android 分享目录";
+      }
       if (dirPickerMode() === "web") return "选中存放 nsh web 打包产物的目录，导入后管理界面立即生效";
-      return isAndroidSource() ? "直接共享原文件夹，不复制文件" : "逐层浏览 NAS 上的目录，选中后添加为分享目录";
+      if (isAndroidSource()) return "直接共享原文件夹，不复制文件";
+      return androidStorage().supported
+        ? "逐层浏览 NAS 上的 Android 存储目录，选中后添加为分享目录"
+        : "逐层浏览 NAS 上的目录，选中后添加为分享目录";
     };
     return (
       <View class="gap-4">
@@ -1110,7 +1113,7 @@ function App() {
             title={title()}
             subtitle={subtitle()}
             right={
-              <If when={isAndroidSource()}>
+              <If when={androidStorage().supported}>
                 <Tag
                   label={androidStorage().granted ? "已授权" : "待授权"}
                   tone={androidStorage().granted ? "ok" : "warn"}
@@ -1125,10 +1128,13 @@ function App() {
                 <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
                   <Text class="text-[11px] font-medium text-muted-foreground">当前目录</Text>
                   <Text class="font-mono text-xs leading-5 text-card-foreground">
-                    {dirListing()?.path || (isAndroidSource() ? "正在读取目录…" : "根目录（点下方盘符或文件夹进入）")}
+                    {dirListing()?.path ||
+                      (isAndroidSource() || androidStorage().supported
+                        ? "正在读取目录…"
+                        : "根目录（点下方盘符或文件夹进入）")}
                   </Text>
                 </View>
-                <If when={isAndroidSource()}>
+                <If when={androidStorage().supported}>
                   <View class="gap-1.5">
                     <Text class="text-[11px] font-medium text-muted-foreground">存储位置</Text>
                     <View class="flex-row flex-wrap gap-2">

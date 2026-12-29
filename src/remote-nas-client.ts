@@ -333,11 +333,13 @@ export class RemoteNasClient implements NasClient {
     return { path, parent: "", entries: [] };
   }
   listDir(path: string): AndroidDirectoryJs {
-    this.call("listDir", [path]);
+    this.call(this.state.androidStorageStatus.supported ? "listAndroidDirectories" : "listDir", [path]);
     return { path, parent: "", entries: [] };
   }
   async listDirAsync(path: string): Promise<AndroidDirectoryJs> {
-    const result = (await this.callResult("listDir", [path])) as AndroidDirectoryJs | null;
+    // Android 目标没有可读的 Unix 根目录；必须走受共享存储卷约束的目录 API。
+    const method = this.state.androidStorageStatus.supported ? "listAndroidDirectories" : "listDir";
+    const result = (await this.callResult(method, [path])) as AndroidDirectoryJs | null;
     return result ?? { path, parent: "", entries: [] };
   }
 
