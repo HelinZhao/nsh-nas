@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::ftp::{self, FtpNet, FtpOptions, LogFn};
@@ -25,6 +25,8 @@ const ZTS_NETWORK_STATUS_OK: c_int = 1;
 /// ZeroTier 默认 UDP 端口；与官方 ZeroTier One 客户端冲突时切换。
 const ZTS_DEFAULT_PORT: u16 = 9993;
 const ZTS_BACKUP_PORT: u16 = 19993;
+const ZTS_F_SETFL: c_int = 0x0004;
+const ZTS_O_NONBLOCK: c_int = 1;
 
 #[repr(C)]
 struct zts_in_addr {
@@ -57,6 +59,7 @@ unsafe extern "C" {
     fn zts_bsd_listen(fd: c_int, backlog: c_int) -> c_int;
     fn zts_bsd_accept(fd: c_int, addr: *mut zts_sockaddr_in, addrlen: *mut u32) -> c_int;
     fn zts_bsd_setsockopt(fd: c_int, level: c_int, optname: c_int, val: *const c_void, optlen: u32) -> c_int;
+    fn zts_bsd_fcntl(fd: c_int, cmd: c_int, flags: c_int) -> c_int;
     fn zts_bsd_getsockname(fd: c_int, addr: *mut zts_sockaddr_in, addrlen: *mut u32) -> c_int;
     fn zts_bsd_recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
     fn zts_bsd_send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
@@ -71,6 +74,14 @@ fn udp_port_in_use(port: u16) -> bool {
         UdpSocket::bind(("0.0.0.0", port)),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse
     )
+}
+
+/// 让阻塞的 accept 循环每 100ms 回到循环顶部检查 stop 标志。
+#[cfg(libzt)]
+fn set_nonblocking(fd: c_int) {
+    unsafe {
+        zts_bsd_fcntl(fd, ZTS_F_SETFL, ZTS_O_NONBLOCK);
+    }
 }
 
 /// 启动时的端口提示（如 9993 冲突换端口），供上层写入日志。
@@ -336,12 +347,16 @@ impl FtpNet for ZtFtpNet {
 #[cfg(libzt)]
 pub struct ZtFtpService {
     stop: Arc<AtomicBool>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 #[cfg(libzt)]
 impl ZtFtpService {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -352,7 +367,7 @@ pub fn start_ftp(net_id: u64, opts: FtpOptions, log: Arc<LogFn>) -> Result<ZtFtp
     let stop = Arc::new(AtomicBool::new(false));
     let stop_inner = stop.clone();
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("nsh-zt-ftp".to_owned())
         .spawn(move || {
             // 等待控制器分配虚拟 IP（最多 ~20 秒）
@@ -397,6 +412,7 @@ pub fn start_ftp(net_id: u64, opts: FtpOptions, log: Arc<LogFn>) -> Result<ZtFtp
                 return;
             }
             log(&format!("ZeroTier 虚拟网 FTP 监听 {ip}:{}", opts.port));
+            set_nonblocking(fd);
             let fake_peer = SocketAddr::from(([0, 0, 0, 0], 0));
             while !stop_inner.load(Ordering::SeqCst) {
                 let mut peer = sockaddr("0.0.0.0", 0).unwrap();
@@ -423,7 +439,7 @@ pub fn start_ftp(net_id: u64, opts: FtpOptions, log: Arc<LogFn>) -> Result<ZtFtp
         })
         .map_err(|e| format!("启动虚拟网 FTP 线程失败: {e}"))?;
 
-    Ok(ZtFtpService { stop })
+    Ok(ZtFtpService { stop, thread: Mutex::new(Some(thread)) })
 }
 
 /// ZeroTier 虚拟网上的 WebDAV 监听适配器（实现 `webdav::DavNet`）。
@@ -472,7 +488,7 @@ pub fn start_webdav(
     let stop = Arc::new(AtomicBool::new(false));
     let stop_inner = stop.clone();
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("nsh-zt-webdav".to_owned())
         .spawn(move || {
             let mut ip = String::new();
@@ -516,17 +532,94 @@ pub fn start_webdav(
                 return;
             }
             log(&format!("ZeroTier 虚拟网 WebDAV 监听 {ip}:{}", opts.port));
+            set_nonblocking(fd);
             let net = ZtDavNet { fd, stop: stop_inner.clone() };
             // spawn_loop 在当前线程运行 accept 循环直到 stop 置位，随后 net 释放并关闭 fd。
             let handler: std::sync::Arc<dyn Fn(ZtStream, &crate::ftp::LogFn) + Send + Sync> =
                 std::sync::Arc::new(move |stream, l| {
                     crate::webdav::serve_connection(stream, &opts, l);
                 });
-            crate::webdav::spawn_loop(net, handler, log, stop_inner);
+            let _ = crate::webdav::spawn_loop(net, handler, log, stop_inner).join();
         })
         .map_err(|e| format!("启动虚拟网 WebDAV 线程失败: {e}"))?;
 
-    Ok(ZtFtpService { stop })
+    Ok(ZtFtpService { stop, thread: Mutex::new(Some(thread)) })
+}
+
+/// 在 ZeroTier 虚拟 IP 上启动远程管理 HTTP 监听（复用物理网的 HTTP 管理会话逻辑）。
+#[cfg(libzt)]
+pub fn start_admin(
+    net_id: u64,
+    opts: crate::admin::AdminOptions,
+    log: Arc<LogFn>,
+) -> Result<ZtFtpService, String> {
+    ensure_node_started()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_inner = stop.clone();
+
+    let thread = std::thread::Builder::new()
+        .name("nsh-zt-admin".to_owned())
+        .spawn(move || {
+            let mut ip = String::new();
+            for _ in 0..100 {
+                if stop_inner.load(Ordering::SeqCst) {
+                    return;
+                }
+                if unsafe { zts_net_get_status(net_id) } == ZTS_NETWORK_STATUS_OK {
+                    ip = virtual_ip(net_id);
+                    if !ip.is_empty() {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if ip.is_empty() {
+                log("ZeroTier 尚未获得虚拟 IP，虚拟网远程管理未启动");
+                return;
+            }
+            let fd = unsafe { zts_bsd_socket(ZTS_AF_INET, ZTS_SOCK_STREAM, 0) };
+            if fd < 0 {
+                log(&format!("远程管理 zts_bsd_socket 失败: {fd}"));
+                return;
+            }
+            let one: c_int = 1;
+            unsafe {
+                zts_bsd_setsockopt(fd, ZTS_SOL_SOCKET, ZTS_SO_REUSEADDR, &one as *const _ as *const c_void, 4);
+            }
+            let addr = match sockaddr(&ip, opts.port) {
+                Some(a) => a,
+                None => {
+                    log(&format!("无效的虚拟 IP: {ip}"));
+                    unsafe { zts_bsd_close(fd); }
+                    return;
+                }
+            };
+            let bind_err = unsafe { zts_bsd_bind(fd, &addr, std::mem::size_of::<zts_sockaddr_in>() as u32) };
+            let listen_err = if bind_err == ZTS_ERR_OK {
+                unsafe { zts_bsd_listen(fd, 8) }
+            } else {
+                bind_err
+            };
+            if bind_err != ZTS_ERR_OK || listen_err != ZTS_ERR_OK {
+                log(&format!(
+                    "虚拟网远程管理绑定失败: {ip}:{} (bind={bind_err}, listen={listen_err})",
+                    opts.port
+                ));
+                unsafe { zts_bsd_close(fd); }
+                return;
+            }
+            log(&format!("ZeroTier 虚拟网 远程管理监听 {ip}:{}", opts.port));
+            set_nonblocking(fd);
+            let net = ZtDavNet { fd, stop: stop_inner.clone() };
+            let handler: std::sync::Arc<dyn Fn(ZtStream, &crate::ftp::LogFn) + Send + Sync> =
+                std::sync::Arc::new(move |stream, l| {
+                    crate::admin::serve_connection(stream, &opts, l);
+                });
+            let _ = crate::webdav::spawn_loop(net, handler, log, stop_inner).join();
+        })
+        .map_err(|e| format!("启动虚拟网远程管理线程失败: {e}"))?;
+
+    Ok(ZtFtpService { stop, thread: Mutex::new(Some(thread)) })
 }
 
 /// 在 ZeroTier 虚拟 IP 的 445 端口上做 TCP 透明代理，把 SMB 流量转发到本机系统 SMB 服务。
@@ -543,7 +636,7 @@ pub fn start_smb_proxy(
 ) -> Result<ZtFtpService, String> {
     ensure_node_started()?;
     let stop_inner = stop.clone();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("nsh-zt-smb-proxy".to_owned())
         .spawn(move || {
             // 等待虚拟 IP 分配。
@@ -588,6 +681,7 @@ pub fn start_smb_proxy(
                 return;
             }
             log(&format!("ZeroTier 虚拟网 SMB 代理监听 {ip}:445 -> 127.0.0.1:{local_port}"));
+            set_nonblocking(fd);
             crate::smb_proxy::serve_connections(stop_inner.clone(), log.clone(), local_port, || {
                 let mut peer = sockaddr("0.0.0.0", 0).unwrap();
                 let mut len = std::mem::size_of::<zts_sockaddr_in>() as u32;
@@ -601,7 +695,7 @@ pub fn start_smb_proxy(
             unsafe { zts_bsd_close(fd); }
         })
         .map_err(|e| format!("启动虚拟网 SMB 代理线程失败: {e}"))?;
-    Ok(ZtFtpService { stop })
+    Ok(ZtFtpService { stop, thread: Mutex::new(Some(thread)) })
 }
 
 #[cfg(not(libzt))]
@@ -619,6 +713,10 @@ pub fn start_ftp(_: u64, _: FtpOptions, _: Arc<LogFn>) -> Result<ZtFtpService, S
 }
 #[cfg(not(libzt))]
 pub fn start_webdav(_: u64, _: crate::webdav::WebDavOptions, _: Arc<LogFn>) -> Result<ZtFtpService, String> {
+    Err("当前平台未配置 libzt 原生库".into())
+}
+#[cfg(not(libzt))]
+pub fn start_admin(_: u64, _: crate::admin::AdminOptions, _: Arc<LogFn>) -> Result<ZtFtpService, String> {
     Err("当前平台未配置 libzt 原生库".into())
 }
 

@@ -52,7 +52,7 @@ pub fn start(opts: AdminOptions, on_log: Arc<LogFn>) -> Result<AdminServer, Stri
     Ok(WebDavServer::from_parts(stop, thread))
 }
 
-fn serve_connection<S: webdav::DavStream>(stream: S, opts: &AdminOptions, log: &LogFn) {
+pub(crate) fn serve_connection<S: webdav::DavStream>(stream: S, opts: &AdminOptions, log: &LogFn) {
     let mut reader = std::io::BufReader::new(stream);
     loop {
         let Some(req) = read_request(&mut reader) else {

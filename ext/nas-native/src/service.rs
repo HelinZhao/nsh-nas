@@ -48,6 +48,7 @@ struct Inner {
     ftp: Option<FtpServer>,
     webdav: Option<WebDavServer>,
     admin: Option<AdminServer>,
+    zt_admin: Option<ZtFtpService>,
     zt_ftp: Option<ZtFtpService>,
     zt_webdav: Option<ZtFtpService>,
     zt_smb: Option<ZtFtpService>,
@@ -69,6 +70,7 @@ impl ServiceManager {
                 ftp: None,
                 webdav: None,
                 admin: None,
+                zt_admin: None,
                 zt_ftp: None,
                 zt_webdav: None,
                 zt_smb: None,
@@ -337,6 +339,38 @@ impl ServiceManager {
         }
     }
 
+    /// 按远程管理开关与 ZeroTier 入网状态同步虚拟网 HTTP 管理入口。
+    fn sync_zt_admin(inner: &mut Inner, tx: &std::sync::mpsc::Sender<AppEvent>) {
+        let should_run = inner.admin.is_some() && inner.zt_net_id.is_some();
+        if !should_run {
+            if let Some(svc) = inner.zt_admin.take() {
+                svc.stop();
+            }
+            return;
+        }
+        if inner.zt_admin.is_some() {
+            return;
+        }
+        let net_id = inner.zt_net_id.unwrap();
+        let cfg = &inner.config;
+        let opts = AdminOptions {
+            port: cfg.admin_port,
+            username: cfg.username.clone(),
+            password: cfg.password.clone(),
+            web_dir: cfg.admin_web_dir(),
+        };
+        let log_tx = tx.clone();
+        let log = move |msg: &str| {
+            let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
+        };
+        match zt::start_admin(net_id, opts, Arc::new(log)) {
+            Ok(svc) => inner.zt_admin = Some(svc),
+            Err(e) => {
+                let _ = tx.send(AppEvent::Log(format!("虚拟网远程管理启动失败: {e}")));
+            }
+        }
+    }
+
     /// 开启/关闭 WebDAV 服务（物理网 + ZeroTier 虚拟网）。
     pub fn set_webdav(&self, enabled: bool) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
@@ -395,10 +429,16 @@ impl ServiceManager {
             if let Some(server) = inner.admin.take() {
                 server.stop();
             }
+            if let Some(svc) = inner.zt_admin.take() {
+                svc.stop();
+            }
             cfg.admin_enabled = false;
         }
         cfg.save()?;
         inner.config = cfg;
+        if enabled {
+            Self::sync_zt_admin(&mut inner, &self.tx);
+        }
         Ok(())
     }
 
@@ -463,6 +503,7 @@ impl ServiceManager {
         }
         Self::sync_zt_smb(&mut inner, &self.tx);
         Self::sync_zt_webdav(&mut inner, &self.tx);
+        Self::sync_zt_admin(&mut inner, &self.tx);
         let mut cfg = inner.config.clone();
         cfg.zt_network_id = new_id.map(|id| format!("{id:016x}")).unwrap_or_default();
         cfg.save()?;
@@ -686,6 +727,7 @@ impl ServiceManager {
             let mut inner = self.inner.lock().unwrap();
             Self::sync_zt_smb(&mut inner, &self.tx);
             Self::sync_zt_webdav(&mut inner, &self.tx);
+            Self::sync_zt_admin(&mut inner, &self.tx);
         }
         Ok(())
     }
@@ -1014,6 +1056,9 @@ impl ServiceManager {
         }
         if let Some(server) = inner.admin.take() {
             server.stop();
+        }
+        if let Some(svc) = inner.zt_admin.take() {
+            svc.stop();
         }
     }
 }
