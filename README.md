@@ -20,7 +20,7 @@ Windows 端局域网文件共享应用：FTP 服务 + mDNS 自动发现。界面
 - **开机自启**：设置页可切换 Windows 登录后的自动启动；使用 NSH 的系统启动项接口，状态以 Windows 实际设置为准
 - **主题切换**：跟随系统 / 浅色 / 深色，偏好持久化
 - **运行日志**：服务状态与错误实时显示；日志页占据右侧剩余高度并在内部滚动，支持鼠标拖选、全选与复制
-- **远程管理界面（Web）**：在“安全”页设置访问用户名和密码后可开启远程管理服务（默认端口 8088）。用 `nsh package --target web` 打包 Web 界面，然后在「安全」页点「导入 Web 界面」选中打包产物目录，应用会自行把文件导入私有目录（Windows 与 Android 都无需 root / adb），导入即生效、重复导入即更新界面；也可手动放到 `%APPDATA%\NSH-NAS\web` 或在 `config.json` 中设 `admin_web_dir`。另一台设备的浏览器访问 `http://<NAS 的 IP>:8088/` 输入凭据即可复用同一套界面远程管理配置。所有 `/api/*` 要求 Basic Auth 且禁止匿名；远程客户端以缓存 + 300ms 轮询同步状态，本机界面也会每 300ms 比对配置，远程改动后自动同步（正在编辑的输入框不会被覆盖），本机专属能力（文件选择框、资源管理器、UAC 提权、导入界面）不通过远程暴露
+- **远程管理界面（Web）**：在“安全”页设置访问用户名和密码后可开启远程管理服务（默认端口 8088）。用 `nsh package --target web -o .nsh/web-out` 打包 Web 界面（独立输出到 `.nsh/web-out`，避免被 windows 打包覆盖），然后在「安全」页点「导入 Web 界面」选中产物目录 `.nsh/web-out/NSH NAS`，应用会自行把文件导入私有目录（Windows 与 Android 都无需 root / adb），导入即生效、重复导入即更新界面；也可手动放到 `%APPDATA%\NSH-NAS\web` 或在 `config.json` 中设 `admin_web_dir`。另一台设备的浏览器访问 `http://<NAS 的 IP>:8088/` 输入凭据即可复用同一套界面远程管理配置。所有 `/api/*` 要求 Basic Auth 且禁止匿名；远程客户端以缓存 + 300ms 轮询同步状态，本机界面也会每 300ms 比对配置，远程改动后自动同步（正在编辑的输入框不会被覆盖），本机专属能力（文件选择框、资源管理器、UAC 提权、导入界面）不通过远程暴露
 
 ## 开发
 
@@ -30,7 +30,7 @@ nsh build                    # 打包 TSX，检查警告
 nsh test                     # Rust 单元测试 + App.test.tsx 无界面测试
 nsh run                      # 运行（Rust 改动会重启；TSX 热更新）
 nsh package --target windows # 打包 Windows 应用
-nsh package --target web     # 打包 Web 远程管理静态站点（在安全页点“导入 Web 界面”导入）
+nsh package --target web -o .nsh/web-out # 打包 Web 静态站点到 .nsh/web-out（在安全页点“导入 Web 界面”导入 .nsh/web-out/NSH NAS）
 ```
 
 ### Android 构建环境（本机 D 盘工具链）
