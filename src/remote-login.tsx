@@ -45,13 +45,13 @@ export function RemoteLogin(props: {
         <Card>
           <SectionTitle
             title="远程管理 NSH NAS"
-            subtitle="输入 A 机的访问用户名和密码以管理共享服务"
+            subtitle="输入这台 NAS 的访问用户名和密码以管理共享服务"
           />
           <Field label="用户名" required>
             <TextInput
               value={username()}
               onChange={(v) => username.set(v)}
-              placeholder="A 机设置的访问用户名"
+              placeholder="NAS 上设置的访问用户名"
               accessibilityLabel="远程用户名"
               onSubmit={() => void submit()}
             />
@@ -60,7 +60,7 @@ export function RemoteLogin(props: {
             <TextInput
               value={password()}
               onChange={(v) => password.set(v)}
-              placeholder="A 机设置的访问密码"
+              placeholder="NAS 上设置的访问密码"
               masked={true}
               accessibilityLabel="远程密码"
               onSubmit={() => void submit()}
@@ -76,7 +76,7 @@ export function RemoteLogin(props: {
             onPress={() => void submit()}
           />
           <Text class="text-[11px] leading-4 text-muted-foreground">
-            凭据仅用于向 A 机发送 Basic Auth 请求，不会保存在浏览器中。
+            凭据仅用于向这台 NAS 验证身份，不会保存在浏览器中。
           </Text>
         </Card>
       </View>

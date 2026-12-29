@@ -102,6 +102,10 @@ export interface NasClient {
   androidStorageStatus(): AndroidStorageStatusJs;
   openAndroidStorageSettings(): void;
   listAndroidDirectories(path: string): AndroidDirectoryJs;
+  /** 列出指定目录的子目录（桌面/远程通用，空串表示根/盘符列表）。 */
+  listDir(path: string): AndroidDirectoryJs;
+  /** 异步列出子目录：本地同步包装、远程等待 HTTP 返回，供目录浏览器统一使用。 */
+  listDirAsync(path: string): Promise<AndroidDirectoryJs>;
   addShareDir(path: string): void;
   removeShareDir(path: string): void;
   setPassword(username: string, password: string): void;

@@ -10,6 +10,8 @@ mod config;
 #[cfg(not(target_arch = "wasm32"))]
 mod android_storage;
 #[cfg(not(target_arch = "wasm32"))]
+mod dir_browser;
+#[cfg(not(target_arch = "wasm32"))]
 mod discovery;
 #[cfg(not(target_arch = "wasm32"))]
 mod ftp;
@@ -379,6 +381,11 @@ impl Nas {
         android_storage::list_directories(&path)
     }
 
+    /// 列出指定目录的子目录（桌面端通用，空串表示根/盘符列表）。
+    pub fn list_dir(path: String) -> Result<AndroidDirectoryJs, String> {
+        dir_browser::list_dir(&path)
+    }
+
     /// 添加一个分享目录（自动去重、保存配置；若 FTP 正在运行需重启生效）。
     pub fn add_share_dir(path: String) -> Result<(), String> {
         manager().add_share_dir(path)
@@ -577,6 +584,9 @@ impl Nas {
     }
     pub fn open_android_storage_settings() -> Result<(), String> { Ok(()) }
     pub fn list_android_directories(path: String) -> Result<AndroidDirectoryJs, String> {
+        Ok(AndroidDirectoryJs { path, parent: String::new(), entries: Vec::new() })
+    }
+    pub fn list_dir(path: String) -> Result<AndroidDirectoryJs, String> {
         Ok(AndroidDirectoryJs { path, parent: String::new(), entries: Vec::new() })
     }
     pub fn add_share_dir(_path: String) -> Result<(), String> { Ok(()) }

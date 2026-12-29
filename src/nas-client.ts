@@ -75,6 +75,12 @@ export class LocalNasClient implements NasClient {
   listAndroidDirectories(path: string): AndroidDirectoryJs {
     return Nas.listAndroidDirectories(path);
   }
+  listDir(path: string): AndroidDirectoryJs {
+    return Nas.listDir(path);
+  }
+  async listDirAsync(path: string): Promise<AndroidDirectoryJs> {
+    return Nas.listDir(path);
+  }
   addShareDir(path: string): void {
     Nas.addShareDir(path);
   }
@@ -162,6 +168,8 @@ export const nas: NasClient = {
   androidStorageStatus: () => active.androidStorageStatus(),
   openAndroidStorageSettings: () => active.openAndroidStorageSettings(),
   listAndroidDirectories: (p) => active.listAndroidDirectories(p),
+  listDir: (p) => active.listDir(p),
+  listDirAsync: (p) => active.listDirAsync(p),
   addShareDir: (p) => active.addShareDir(p),
   removeShareDir: (p) => active.removeShareDir(p),
   setPassword: (u, p) => active.setPassword(u, p),

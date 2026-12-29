@@ -97,7 +97,7 @@ export async function probeAuth(auth: RemoteAuth): Promise<{ ok: boolean; error:
     }
     return { ok: false, error: "管理服务未就绪" };
   } catch (e) {
-    return { ok: false, error: `无法连接 A 机: ${String(e)}` };
+    return { ok: false, error: `无法连接 NAS: ${String(e)}` };
   }
 }
 
@@ -186,7 +186,7 @@ export class RemoteNasClient implements NasClient {
       }
       this.setConnection({ connected: true, error: "" });
     } catch (e) {
-      this.setConnection({ connected: false, error: `无法连接 A 机: ${String(e)}` });
+      this.setConnection({ connected: false, error: `无法连接 NAS: ${String(e)}` });
     } finally {
       this.polling = false;
     }
@@ -194,27 +194,39 @@ export class RemoteNasClient implements NasClient {
 
   /** 下发写操作；失败时把错误作为日志事件回显到界面。 */
   private call(method: string, args: unknown[] = []): void {
-    void (async () => {
-      try {
-        const resp = await fetch("/api/call", {
-          method: "POST",
-          headers: { ...this.headers(), "Content-Type": "application/json" },
-          body: JSON.stringify({ method, args }),
-        });
-        if (resp.status === 401) {
-          this.pushError(`${method} 失败：认证失败`);
-          this.setConnection({ connected: false, error: "认证失败，请检查用户名与密码" });
-          return;
-        }
-        const data = await resp.json();
-        if (data && data.ok === false) {
-          this.pushError(`${method} 失败：${String(data.error ?? "未知错误")}`);
-        }
-      } catch (e) {
-        this.pushError(`${method} 请求失败：${String(e)}`);
-        this.setConnection({ connected: false, error: `无法连接 A 机: ${String(e)}` });
+    void this.callResult(method, args).catch(() => {});
+  }
+
+  /** 下发调用并等待返回值；用于目录浏览等需要异步结果的读操作。 */
+  private async callResult(method: string, args: unknown[] = []): Promise<unknown> {
+    let handled = false;
+    try {
+      const resp = await fetch("/api/call", {
+        method: "POST",
+        headers: { ...this.headers(), "Content-Type": "application/json" },
+        body: JSON.stringify({ method, args }),
+      });
+      if (resp.status === 401) {
+        handled = true;
+        this.pushError(`${method} 失败：认证失败`);
+        this.setConnection({ connected: false, error: "认证失败，请检查用户名与密码" });
+        throw new Error("认证失败");
       }
-    })();
+      const data = await resp.json();
+      if (data && data.ok === false) {
+        handled = true;
+        const msg = String(data.error ?? "未知错误");
+        this.pushError(`${method} 失败：${msg}`);
+        throw new Error(msg);
+      }
+      return data?.result ?? null;
+    } catch (e) {
+      if (!handled) {
+        this.pushError(`${method} 请求失败：${String(e)}`);
+        this.setConnection({ connected: false, error: `无法连接 NAS: ${String(e)}` });
+      }
+      throw e;
+    }
   }
 
   private pushError(text: string) {
@@ -315,6 +327,14 @@ export class RemoteNasClient implements NasClient {
   listAndroidDirectories(path: string): AndroidDirectoryJs {
     this.call("listAndroidDirectories", [path]);
     return { path, parent: "", entries: [] };
+  }
+  listDir(path: string): AndroidDirectoryJs {
+    this.call("listDir", [path]);
+    return { path, parent: "", entries: [] };
+  }
+  async listDirAsync(path: string): Promise<AndroidDirectoryJs> {
+    const result = (await this.callResult("listDir", [path])) as AndroidDirectoryJs | null;
+    return result ?? { path, parent: "", entries: [] };
   }
 
   // ---- 仅本机可用的能力 ----

@@ -146,10 +146,12 @@ function App() {
   const androidStorage = signal<AndroidStorageStatusJs>(nas.androidStorageStatus());
   const dirPickerOpen = signal(false);
   const dirPickerMode = signal<"share" | "web">("share");
+  const dirSource = signal<"android" | "remote">("android");
   const dirListing = signal<AndroidDirectoryJs | null>(null);
   const dirBusy = signal(false);
   const dirError = signal("");
   let awaitingAndroidGrant = false;
+  let dirReqSeq = 0;
   const ztInput = signal(cfg().ztNetworkId);
   const ztStatus = signal<ZtStatusJs>(nas.ztStatus());
   const smbStatus = signal<SmbStatusJs>(nas.smbStatus());
@@ -505,7 +507,7 @@ function App() {
 
   const importWebInterface = async () => {
     if (androidStorage().supported) {
-      openAndroidDirectoryPicker("web");
+      openDirectoryPicker("web");
       return;
     }
     if (picking()) return;
@@ -552,16 +554,23 @@ function App() {
     }
   };
 
-  const loadAndroidDirectory = (path: string) => {
+  const loadDirectory = async (path: string) => {
+    const seq = ++dirReqSeq;
     dirBusy.set(true);
     dirError.set("");
     try {
-      dirListing.set(nas.listAndroidDirectories(path));
+      const listing =
+        dirSource() === "android"
+          ? nas.listAndroidDirectories(path)
+          : await nas.listDirAsync(path);
+      if (seq === dirReqSeq) dirListing.set(listing);
     } catch (e) {
-      dirError.set(String(e));
-      logs.update((l) => [...l, `读取目录失败: ${String(e)}`].slice(-100));
+      if (seq === dirReqSeq) {
+        dirError.set(String(e));
+        logs.update((l) => [...l, `读取目录失败: ${String(e)}`].slice(-100));
+      }
     } finally {
-      dirBusy.set(false);
+      if (seq === dirReqSeq) dirBusy.set(false);
     }
   };
 
@@ -577,39 +586,43 @@ function App() {
     }
   };
 
-  const openAndroidDirectoryPicker = (mode: "share" | "web" = "share") => {
+  const openDirectoryPicker = (mode: "share" | "web" = "share") => {
+    dirReqSeq++;
     dirPickerMode.set(mode);
+    dirSource.set(isAndroid ? "android" : "remote");
     dirListing.set(null);
     dirError.set("");
     dirPickerOpen.set(true);
-    if (androidStorage().granted) {
-      loadAndroidDirectory("");
-    } else {
+    if (dirSource() === "android" && !androidStorage().granted) {
       requestAndroidStorage();
+    } else {
+      void loadDirectory("");
     }
   };
 
-  const closeAndroidDirectoryPicker = () => {
+  const closeDirectoryPicker = () => {
+    dirReqSeq++;
     awaitingAndroidGrant = false;
     dirPickerOpen.set(false);
     dirListing.set(null);
     dirError.set("");
   };
 
-  const confirmAndroidDirectory = () => {
+    const confirmDirectory = () => {
     const listing = dirListing();
-    if (!listing || dirBusy()) return;
+    if (!listing || !listing.path || dirBusy()) return;
     try {
       if (dirPickerMode() === "web") {
         const count = nas.importWebDir(listing.path);
         logs.update((l) => [...l, `已导入 Web 管理界面（${count} 个文件），立即生效`].slice(-100));
       } else {
         nas.addShareDir(listing.path);
-        shareDirs.set(nas.config().shareDirs);
+        const currentDirs = shareDirs();
+        if (!currentDirs.includes(listing.path)) shareDirs.set([...currentDirs, listing.path]);
         restartFtpIfRunning();
         logs.update((l) => [...l, `已添加分享目录: ${listing.path}`].slice(-100));
       }
-      closeAndroidDirectoryPicker();
+      closeDirectoryPicker();
     } catch (e) {
       dirError.set(String(e));
       logs.update((l) => [...l, `${dirPickerMode() === "web" ? "导入界面" : "添加目录"}失败: ${String(e)}`].slice(-100));
@@ -629,9 +642,9 @@ function App() {
       ) {
         androidStorage.set(next);
       }
-      if (next.granted && awaitingAndroidGrant && dirPickerOpen()) {
+      if (next.granted && awaitingAndroidGrant && dirPickerOpen() && dirSource() === "android") {
         awaitingAndroidGrant = false;
-        loadAndroidDirectory("");
+        void loadDirectory("");
       }
     } catch {
       // Native status failures are reflected in the permission card instead of interrupting the UI timer.
@@ -639,13 +652,16 @@ function App() {
   }, 800);
 
   const addShareDir = async () => {
-    if (androidStorage().supported) {
-      try {
-        androidStorage.set(nas.androidStorageStatus());
-      } catch (e) {
-        dirError.set(String(e));
+    // Android 本机与远程管理都通过内置目录浏览器选目录；桌面本机用系统文件夹对话框。
+    if (isWeb || androidStorage().supported) {
+      if (!isWeb) {
+        try {
+          androidStorage.set(nas.androidStorageStatus());
+        } catch (e) {
+          dirError.set(String(e));
+        }
       }
-      openAndroidDirectoryPicker();
+      openDirectoryPicker();
       return;
     }
     if (picking()) return;
@@ -1049,7 +1065,9 @@ function App() {
     );
   }
 
-  function AndroidDirectoryPicker() {
+  function DirectoryBrowser() {
+    const isAndroidSource = () => dirSource() === "android";
+    const needsGrant = () => isAndroidSource() && !androidStorage().granted;
     const entries = () => dirListing()?.entries ?? [];
     const parent = () => dirListing()?.parent ?? "";
     const volumes = () => androidStorage().volumes;
@@ -1059,60 +1077,69 @@ function App() {
     };
     const goParent = () => {
       const target = parent();
-      if (target && !dirBusy()) loadAndroidDirectory(target);
+      if (target && !dirBusy()) loadDirectory(target);
+    };
+    const title = () => {
+      if (dirPickerMode() === "web") return "选择 Web 管理界面目录";
+      return isAndroidSource() ? "添加 Android 分享目录" : "选择 NAS 上的分享目录";
+    };
+    const subtitle = () => {
+      if (needsGrant()) {
+        return dirPickerMode() === "web"
+          ? "先允许“所有文件访问”，才能读取设备上的 Web 界面目录"
+          : "先允许“所有文件访问”，才能读取设备上的原目录";
+      }
+      if (dirPickerMode() === "web") return "选中存放 nsh web 打包产物的目录，导入后管理界面立即生效";
+      return isAndroidSource() ? "直接共享原文件夹，不复制文件" : "逐层浏览 NAS 上的目录，选中后添加为分享目录";
     };
     return (
       <View class="gap-4">
         <Card>
           <SectionTitle
-            title={dirPickerMode() === "web" ? "选择 Web 管理界面目录" : "添加 Android 分享目录"}
-            subtitle={
-              dirPickerMode() === "web"
-                ? androidStorage().granted
-                  ? "选中存放 nsh web 打包产物的目录，导入后管理界面立即生效"
-                  : "先允许“所有文件访问”，才能读取设备上的 Web 界面目录"
-                : androidStorage().granted
-                  ? "直接共享原文件夹，不复制文件"
-                  : "先允许“所有文件访问”，才能读取设备上的原目录"
-            }
+            title={title()}
+            subtitle={subtitle()}
             right={
-              <Tag
-                label={androidStorage().granted ? "已授权" : "待授权"}
-                tone={androidStorage().granted ? "ok" : "warn"}
-              />
+              <If when={isAndroidSource()}>
+                <Tag
+                  label={androidStorage().granted ? "已授权" : "待授权"}
+                  tone={androidStorage().granted ? "ok" : "warn"}
+                />
+              </If>
             }
           />
           <If
-            when={!androidStorage().granted}
+            when={needsGrant()}
             else={
               <View class="gap-3">
                 <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
                   <Text class="text-[11px] font-medium text-muted-foreground">当前目录</Text>
                   <Text class="font-mono text-xs leading-5 text-card-foreground">
-                    {dirListing()?.path ?? "正在读取目录…"}
+                    {dirListing()?.path || (isAndroidSource() ? "正在读取目录…" : "根目录（点下方盘符或文件夹进入）")}
                   </Text>
                 </View>
-                <View class="gap-1.5">
-                  <Text class="text-[11px] font-medium text-muted-foreground">存储位置</Text>
-                  <View class="flex-row flex-wrap gap-2">
-                    {volumes().map((volume) => (
-                      <ActionButton
-                        label={volume.label}
-                        small
-                        tone={isCurrentVolume(volume.path) ? "primary" : "secondary"}
-                        disabled={dirBusy()}
-                        onPress={() => loadAndroidDirectory(volume.path)}
-                        testID={`android-volume-${volume.path}`}
-                      />
-                    ))}
+                <If when={isAndroidSource()}>
+                  <View class="gap-1.5">
+                    <Text class="text-[11px] font-medium text-muted-foreground">存储位置</Text>
+                    <View class="flex-row flex-wrap gap-2">
+                      {volumes().map((volume) => (
+                        <ActionButton
+                          label={volume.label}
+                          small
+                          tone={isCurrentVolume(volume.path) ? "primary" : "secondary"}
+                          disabled={dirBusy()}
+                          onPress={() => loadDirectory(volume.path)}
+                          testID={`android-volume-${volume.path}`}
+                        />
+                      ))}
+                    </View>
                   </View>
-                </View>
+                </If>
                 <View class="flex-row flex-wrap gap-2">
                   <ActionButton
                     label="取消"
                     tone="ghost"
                     small
-                    onPress={closeAndroidDirectoryPicker}
+                    onPress={closeDirectoryPicker}
                     testID="android-dir-back"
                   />
                   <ActionButton
@@ -1132,8 +1159,8 @@ function App() {
                     }
                     tone="primary"
                     small
-                    disabled={dirBusy() || !dirListing()}
-                    onPress={confirmAndroidDirectory}
+                    disabled={dirBusy() || !dirListing()?.path}
+                    onPress={confirmDirectory}
                     testID="android-dir-confirm"
                   />
                 </View>
@@ -1150,7 +1177,7 @@ function App() {
                           align="start"
                           class="w-full"
                           disabled={dirBusy()}
-                          onPress={() => loadAndroidDirectory(entry.path)}
+                          onPress={() => loadDirectory(entry.path)}
                           testID={`android-dir-${entry.name}`}
                         />
                       ))}
@@ -1176,7 +1203,7 @@ function App() {
                   label="取消"
                   tone="ghost"
                   small
-                  onPress={closeAndroidDirectoryPicker}
+                  onPress={closeDirectoryPicker}
                   testID="android-storage-cancel"
                 />
                 <ActionButton
@@ -1223,7 +1250,7 @@ function App() {
                       label="去授权"
                       tone="primary"
                       small
-                      onPress={openAndroidDirectoryPicker}
+                      onPress={openDirectoryPicker}
                       testID="android-storage-authorize"
                     />
                   </View>
@@ -1243,12 +1270,14 @@ function App() {
                         </Text>
                       </View>
                       <View class="flex-row items-center gap-1">
-                        <ActionButton
-                          label="打开"
-                          small
-                          testID={`open-share-${index}`}
-                          onPress={() => openShareFolder(p)}
-                        />
+                        <If when={!isWeb}>
+                          <ActionButton
+                            label="打开"
+                            small
+                            testID={`open-share-${index}`}
+                            onPress={() => openShareFolder(p)}
+                          />
+                        </If>
                         <ActionButton label="移除" small tone="ghost" onPress={() => removeShareDir(p)} />
                       </View>
                     </View>
@@ -1273,11 +1302,11 @@ function App() {
         <View style={{ flex: 1, minWidth: 300 }}>
           <Card class="flex-1">
             <SectionTitle title="服务参数" subtitle="当前实例的运行配置" />
-            <Field label="FTP 端口">
-              <TextInput value={String(cfg().ftpPort)} onChange={() => {}} editable={false} accessibilityLabel="FTP 端口" />
-            </Field>
             <Field label="实例名称">
               <TextInput value={cfg().instanceName} onChange={() => {}} editable={false} accessibilityLabel="实例名称" />
+            </Field>
+            <Field label="FTP 端口">
+              <TextInput value={String(cfg().ftpPort)} onChange={() => {}} editable={false} accessibilityLabel="FTP 端口" />
             </Field>
             <If when={smbUserspace()}>
               <Field label="SMB 端口" hint="Android 用户态 SMB 默认 1445；1024 以下端口需要 Root">
@@ -1328,7 +1357,7 @@ function App() {
   function SharesPage() {
     return (
       <If when={dirPickerOpen()} else={<SharesPageContent />}>
-        <AndroidDirectoryPicker />
+        <DirectoryBrowser />
       </If>
     );
   }
@@ -1646,7 +1675,7 @@ function App() {
             </View>
             <View class="gap-2 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
               <Text class="text-xs leading-5 text-muted-foreground">
-                B 机浏览器需要一份 Web 管理界面。点击下方按钮选择由 <Text class="font-mono">nsh package --target web</Text> 生成的产物目录，应用会自行导入到私有目录（无需 root / adb），导入后立即生效，重复导入即更新界面。
+                远程设备用浏览器管理时，需要一份 Web 管理界面。点击下方按钮选择由 <Text class="font-mono">nsh package --target web</Text> 生成的产物目录，应用会自行导入到本机私有目录（无需 root / adb），导入后立即生效，重复导入即更新界面。
               </Text>
               <View class="flex-row flex-wrap gap-2">
                 <ActionButton
@@ -1803,7 +1832,7 @@ function App() {
             </If>
           }
         >
-          <AndroidDirectoryPicker />
+          <DirectoryBrowser />
         </If>
       </View>
     );

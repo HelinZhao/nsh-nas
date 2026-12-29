@@ -401,6 +401,15 @@ fn handle_call(body: &[u8], log: &LogFn) -> Response {
                 "entries": d.entries.into_iter().map(|e| json!({ "name": e.name, "path": e.path })).collect::<Vec<_>>(),
             }))
         }
+        "listDir" => {
+            let path = arg_str(args, 0)?;
+            let d = crate::dir_browser::list_dir(&path)?;
+            Ok(json!({
+                "path": d.path,
+                "parent": d.parent,
+                "entries": d.entries.into_iter().map(|e| json!({ "name": e.name, "path": e.path })).collect::<Vec<_>>(),
+            }))
+        }
         // 写操作：全部委托给 ServiceManager，与本地 native API 同源
         "restore" => mgr.apply_config(&mgr.config()).map(|_| json!(null)),
         "setFtp" => mgr.set_ftp(arg_bool(args, 0)?).map(|_| json!(null)),
