@@ -15,10 +15,10 @@ The UI follows the blue/slate console language of the neighbouring `ssh-http-pro
 | Change | Tool | Notes |
 | --- | --- | --- |
 | Sidebar / mobile destinations | One sliding `Tabs` indicator (`indicatorClass`), native spring | `base` selection background slides to the chosen tab; tile and text colors cross-fade with `transition-colors duration-150`. Reduced motion makes the indicator and color change instant. |
-| Action button press | `activeStyle` opacity | Immediate press feedback; `nsh/base` `Button` disables natively. |
+| Action button press | `active:scale-[0.97]` + tone `active:bg-*` wash, `transition-transform duration-150` | Soft settle with deepened wash, matching native controls; `nsh/base` `Button` disables natively. Reduced motion makes it instant. |
 | Input focus | `nsh/base` input focus state | Standard focus behavior from the native control. |
 | Background mode and startup switches | Track/thumb transitions | Existing `Switch` transition; checked state indicates the confirmed value. |
-| Theme option selection | Border, fill and foreground change | Three icon options drawn on `Canvas`; the selected option uses the primary fill. |
+| Theme option selection | `nsh/base` `Button` with `selected` state; same `active:scale-[0.97]` + wash press as `ActionButton`, `transition-colors` on label | Three icon options drawn on `Canvas`; the selected option uses the primary fill. Reduced motion makes it instant. |
 | LAN refresh | Text and log update | `上次刷新 HH:mm:ss` and a log row update immediately; results arrive through the existing device list. |
 | Share directory “打开” | System file manager | Calls the native `Nas.openFolder` command; Explorer opens at the chosen folder. Failure is written to the log. |
 | Log console | Inner `Scroll` and text selection | The log card fills the remaining page height; text selection uses the primary color and stops auto-scroll while selected. |

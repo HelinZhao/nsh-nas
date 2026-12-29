@@ -1,4 +1,5 @@
 import { Canvas, token, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { chooseTheme, themeMode, type ThemeMode } from "../theme";
 
 const options: { value: ThemeMode; label: string; description: string }[] = [
@@ -71,27 +72,28 @@ function ThemeOption(props: { option: (typeof options)[number] }) {
   const active = () => themeMode() === props.option.value;
   const iconColor = () => (active() ? token("primary-foreground") : token("card-foreground"));
   return (
-    <View
-      role="button"
+    <Button
+      selected={active()}
       accessibilityLabel={props.option.label}
       testID={"theme-" + props.option.value}
       onPress={() => chooseTheme(props.option.value)}
-      activeStyle={{ opacity: 0.72 }}
       class={
-        "flex-1 items-center gap-2 rounded-xl border px-2 py-3 " +
-        (active() ? "border-primary bg-primary" : "border-border bg-secondary/35")
+        "flex-1 items-center gap-2 rounded-xl border px-2 py-3 transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 motion-reduce:transition-none " +
+        (active()
+          ? "border-primary bg-primary active:bg-primary/90"
+          : "border-border bg-secondary/35 active:bg-secondary/70")
       }
     >
       <ThemeIcon kind={props.option.value} color={iconColor} />
       <Text
         class={
-          "text-xs font-medium " +
+          "text-xs font-medium transition-colors duration-150 motion-reduce:transition-none " +
           (active() ? "text-primary-foreground" : "text-card-foreground")
         }
       >
         {props.option.label}
       </Text>
-    </View>
+    </Button>
   );
 }
 

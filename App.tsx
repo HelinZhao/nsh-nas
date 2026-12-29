@@ -1137,6 +1137,7 @@ function App() {
                           label={volume.label}
                           small
                           tone={isCurrentVolume(volume.path) ? "primary" : "secondary"}
+                          busy={dirBusy()}
                           disabled={dirBusy()}
                           onPress={() => loadDirectory(volume.path)}
                           testID={`android-volume-${volume.path}`}
@@ -1156,6 +1157,7 @@ function App() {
                   <ActionButton
                     label="上一级"
                     small
+                    busy={dirBusy()}
                     disabled={!parent() || dirBusy()}
                     onPress={goParent}
                     testID="android-dir-up"
@@ -1170,6 +1172,7 @@ function App() {
                     }
                     tone="primary"
                     small
+                    busy={dirBusy()}
                     disabled={dirBusy() || !dirListing()?.path}
                     onPress={confirmDirectory}
                     testID="android-dir-confirm"
@@ -1195,6 +1198,7 @@ function App() {
                           label={entry().name}
                           align="start"
                           class="w-full"
+                          busy={dirBusy()}
                           disabled={dirBusy()}
                           onPress={() => loadDirectory(entry().path)}
                           testID={`android-dir-${entry().name}`}
@@ -1311,6 +1315,7 @@ function App() {
                 label={picking() ? "选择中…" : "＋ 添加分享目录"}
                 tone="primary"
                 small
+                busy={picking()}
                 disabled={picking()}
                 onPress={addShareDir}
               />
@@ -1701,6 +1706,7 @@ function App() {
                   label={picking() ? "读取中…" : "导入 Web 界面"}
                   small
                   tone="primary"
+                  busy={picking()}
                   disabled={picking()}
                   onPress={() => void importWebInterface()}
                   testID="import-web-dir"

@@ -8,6 +8,7 @@ export function ActionButton(props: {
   onPress?: () => void;
   tone?: ButtonTone;
   disabled?: boolean;
+  busy?: boolean;
   small?: boolean;
   testID?: string;
   accessibilityLabel?: string;
@@ -18,26 +19,26 @@ export function ActionButton(props: {
   const colorClass = () => {
     switch (tone()) {
       case "primary":
-        return "border-primary bg-primary text-primary-foreground";
+        return "border-primary bg-primary text-primary-foreground active:bg-primary/90";
       case "danger":
-        return "border-destructive bg-destructive text-primary-foreground";
+        return "border-destructive bg-destructive text-primary-foreground active:bg-destructive/90";
       case "success":
-        return "border-success bg-success text-primary-foreground";
+        return "border-success bg-success text-primary-foreground active:bg-success/90";
       case "ghost":
-        return "border-transparent bg-transparent text-foreground";
+        return "border-transparent bg-transparent text-foreground active:bg-muted";
       default:
-        return "border-border bg-secondary text-secondary-foreground";
+        return "border-border bg-secondary text-secondary-foreground active:bg-secondary/80";
     }
   };
   return (
     <Button
       disabled={props.disabled ?? false}
+      busy={props.busy ?? false}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       testID={props.testID}
       onPress={() => props.onPress?.()}
-      activeStyle={{ opacity: 0.72 }}
       class={
-        "flex-row items-center gap-2 rounded-lg border " +
+        "flex-row items-center gap-2 rounded-lg border transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 motion-reduce:transition-none " +
         (props.align === "start" ? "justify-start " : "justify-center ") +
         (props.small ? "px-2.5 py-1.5 " : "px-3.5 py-2.5 ") +
         (props.disabled ? "opacity-40 " : "") +

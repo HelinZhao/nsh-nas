@@ -72,6 +72,7 @@ export function RemoteLogin(props: {
           <ActionButton
             label={busy() ? "连接中…" : "连接并管理"}
             tone="primary"
+            busy={busy()}
             disabled={busy()}
             onPress={() => void submit()}
           />
