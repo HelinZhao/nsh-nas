@@ -351,18 +351,16 @@ impl Nas {
 
     /// 打开系统文件夹选择对话框，返回用户选中的目录路径（取消返回空数组）。
     pub async fn pick_folder() -> Vec<String> {
-        let answer = pick_paths(
-            nsh_core::file_dialog::OpenDialog::folders()
-                .multiple(true)
-                .title("选择要分享的文件夹"),
-        )
-        .await;
+        let answer = nsh_core::file_dialog::FileDialog::new()
+            .title("选择要分享的文件夹")
+            .open_folders()
+            .await;
         match answer {
-            Ok(Some(paths)) => paths
+            Ok(paths) => paths
                 .into_iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            _ => Vec::new(),
+            Err(_) => Vec::new(),
         }
     }
 
@@ -517,6 +515,13 @@ impl Nas {
     pub fn admin_url() -> String {
         manager().admin_url()
     }
+
+    /// 把用户选定的 nsh web 产物目录导入到管理服务的静态目录，返回导入的文件数。
+    /// 由本机界面调用（应用将文件写入自身私有目录，无需 root/adb）；导入后立即生效。
+    pub fn import_web_dir(path: String) -> Result<usize, String> {
+        let dest = manager().config().admin_web_dir();
+        crate::admin::import_web_dir(std::path::Path::new(&path), &dest)
+    }
 }
 
 // wasm32（nsh web 运行时）空壳实现：仅满足 `#[module]` 注册与 TS 类型签名。
@@ -603,4 +608,5 @@ impl Nas {
     pub fn set_admin(_enabled: bool) -> Result<(), String> { Ok(()) }
     pub fn set_admin_port(_port: u16) -> Result<(), String> { Ok(()) }
     pub fn admin_url() -> String { String::new() }
+    pub fn import_web_dir(_path: String) -> Result<usize, String> { Ok(0) }
 }

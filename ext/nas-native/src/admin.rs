@@ -152,6 +152,69 @@ fn mime_for(path: &str) -> &'static str {
     }
 }
 
+/// 把用户选定的 web 产物目录递归导入到管理服务的静态目录 `dest` 中。
+/// 导入前清空 `dest`，避免旧版本 hash 文件与新版本混杂；返回导入的文件数。
+/// 只复制普通文件，跳过符号链接，并限制总大小以防误选大目录。
+pub(crate) fn import_web_dir(src: &Path, dest: &Path) -> Result<usize, String> {
+    const MAX_FILES: usize = 2000;
+    const MAX_BYTES: u64 = 128 * 1024 * 1024;
+    let src = std::fs::canonicalize(src)
+        .map_err(|e| format!("无法读取所选目录: {e}"))?;
+    if !src.is_dir() {
+        return Err("请选择存放 Web 界面的目录，而不是单个文件".to_owned());
+    }
+    // 不允许把目标目录自身（或其父目录）当成源，避免清空后无从复制。
+    let dest_abs = if dest.is_absolute() {
+        dest.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(dest)
+    };
+    if dest_abs.starts_with(&src) {
+        return Err("不能把管理界面目录本身作为导入来源".to_owned());
+    }
+    // 先收集待复制文件，校验通过后再清空目标，避免失败时把现有界面清空。
+    let mut files: Vec<(PathBuf, PathBuf, u64)> = Vec::new();
+    let mut total: u64 = 0;
+    let mut stack = vec![src.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).map_err(|e| format!("读取目录失败: {e}"))?;
+        for entry in entries.flatten() {
+            let ft = entry.file_type().map_err(|e| format!("读取文件类型失败: {e}"))?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                total = total.saturating_add(size);
+                if files.len() >= MAX_FILES || total > MAX_BYTES {
+                    return Err("所选目录过大（上限 2000 个文件 / 128 MB），请确认选择的是 Web 界面产物目录".to_owned());
+                }
+                let rel = path.strip_prefix(&src).unwrap_or(&path).to_path_buf();
+                files.push((path, rel, size));
+            }
+        }
+    }
+    if !files.iter().any(|(_, rel, _)| rel == Path::new("index.html")) {
+        return Err("所选目录中未找到 index.html，请确认选择的是 nsh web 打包产物目录".to_owned());
+    }
+    // 校验通过：清空目标并重建。
+    if dest.exists() {
+        fs::remove_dir_all(dest).map_err(|e| format!("清理旧界面文件失败: {e}"))?;
+    }
+    fs::create_dir_all(dest).map_err(|e| format!("创建界面目录失败: {e}"))?;
+    for (from, rel, _) in &files {
+        let to = dest.join(rel);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建子目录失败: {e}"))?;
+        }
+        fs::copy(from, &to).map_err(|e| format!("复制文件 {} 失败: {e}", rel.display()))?;
+    }
+    Ok(files.len())
+}
+
 /// 一次性返回界面初始化所需的全部只读状态。
 fn state_snapshot() -> Value {
     let mgr = crate::manager();
@@ -474,5 +537,46 @@ mod tests {
         assert_eq!(resp.status, 404);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_web_dir_copies_recursively_and_clears_old() {
+        let base = std::env::temp_dir().join(format!("nsh-import-test-{}", std::process::id()));
+        let src = base.join("src");
+        let dest = base.join("dest");
+        fs::create_dir_all(src.join("assets")).unwrap();
+        fs::create_dir_all(dest.join("stale")).unwrap();
+        fs::write(dest.join("stale/old.js"), b"old").unwrap();
+        fs::write(src.join("index.html"), b"<h1>Imported</h1>").unwrap();
+        fs::write(src.join("assets/app.js"), b"console.log(2)").unwrap();
+
+        let n = import_web_dir(&src, &dest).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(fs::read(dest.join("index.html")).unwrap(), b"<h1>Imported</h1>");
+        assert_eq!(fs::read(dest.join("assets/app.js")).unwrap(), b"console.log(2)");
+        assert!(!dest.join("stale").exists());
+
+        let resp = serve_static("/assets/app.js", &dest);
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"console.log(2)");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn import_web_dir_rejects_missing_index() {
+        let base = std::env::temp_dir().join(format!("nsh-import-bad-{}", std::process::id()));
+        let src = base.join("src");
+        let dest = base.join("dest");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("readme.txt"), b"no index").unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("index.html"), b"<h1>Existing</h1>").unwrap();
+
+        assert!(import_web_dir(&src, &dest).is_err());
+        // 校验失败不应清空现有界面。
+        assert_eq!(fs::read(dest.join("index.html")).unwrap(), b"<h1>Existing</h1>");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

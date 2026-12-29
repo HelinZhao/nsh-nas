@@ -123,6 +123,9 @@ export class LocalNasClient implements NasClient {
   adminUrl(): string {
     return Nas.adminUrl();
   }
+  importWebDir(path: string): number {
+    return Nas.importWebDir(path);
+  }
   async pickFolder(): Promise<string[]> {
     return Nas.pickFolder();
   }
@@ -175,6 +178,7 @@ export const nas: NasClient = {
   setAdmin: (v) => active.setAdmin(v),
   setAdminPort: (p) => active.setAdminPort(p),
   adminUrl: () => active.adminUrl(),
+  importWebDir: (p) => active.importWebDir(p),
   pickFolder: () => active.pickFolder(),
   openFolder: (p) => active.openFolder(p),
 };

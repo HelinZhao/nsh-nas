@@ -108,12 +108,18 @@ export class RemoteNasClient implements NasClient {
   private connection: RemoteConnection = { connected: false, error: "" };
   private timer: number | undefined = undefined;
   private polling = false;
+  private initialPoll: Promise<void> = Promise.resolve();
   private onConnection?: (c: RemoteConnection) => void;
 
   constructor(auth: RemoteAuth, onConnection?: (c: RemoteConnection) => void) {
     this.auth = auth;
     this.onConnection = onConnection;
     this.start();
+  }
+
+  /** 等待首次 /api/state 拉取完成，供登录门在挂载界面前确保状态已就绪。 */
+  async waitReady(): Promise<void> {
+    await this.initialPoll;
   }
 
   /** 更新认证凭据（如首次登录）。 */
@@ -141,7 +147,7 @@ export class RemoteNasClient implements NasClient {
   }
 
   private start() {
-    void this.poll();
+    this.initialPoll = this.poll();
     this.timer = setInterval(() => {
       void this.poll();
     }, POLL_MS);
@@ -312,6 +318,10 @@ export class RemoteNasClient implements NasClient {
   }
 
   // ---- 仅本机可用的能力 ----
+  importWebDir(_path: string): number {
+    this.localOnly("importWebDir");
+    return 0;
+  }
   pickFolder(): Promise<string[]> {
     return Promise.reject(new Error("pickFolder 仅限本机使用"));
   }

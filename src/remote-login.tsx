@@ -27,6 +27,9 @@ export function RemoteLogin(props: {
         return;
       }
       const client = new RemoteNasClient(auth, props.onConnection);
+      // 等首次 /api/state 拉取完成再挂载界面，避免以空缓存初始化各个 signal
+      // （分享目录、FTPS 开关、本机 IP 等），导致远程显示与本机不一致。
+      await client.waitReady();
       setNasClient(client);
       props.onConnected();
     } catch (e) {

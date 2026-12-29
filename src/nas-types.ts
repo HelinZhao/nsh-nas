@@ -118,6 +118,8 @@ export interface NasClient {
   setAdmin(enabled: boolean): void;
   setAdminPort(port: number): void;
   adminUrl(): string;
+  /** 导入 nsh web 产物目录到本机管理服务静态目录，返回导入文件数；仅本地实现可用。 */
+  importWebDir(path: string): number;
   /** 以下方法依赖本机系统能力（文件对话框 / 资源管理器 / UAC），仅本地实现可用。 */
   pickFolder(): Promise<string[]>;
   openFolder(path: string): void;

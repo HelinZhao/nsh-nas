@@ -145,6 +145,7 @@ function App() {
   const picking = signal(false);
   const androidStorage = signal<AndroidStorageStatusJs>(nas.androidStorageStatus());
   const dirPickerOpen = signal(false);
+  const dirPickerMode = signal<"share" | "web">("share");
   const dirListing = signal<AndroidDirectoryJs | null>(null);
   const dirBusy = signal(false);
   const dirError = signal("");
@@ -302,6 +303,26 @@ function App() {
     const status = nas.smbStatus();
     smbStatus.set(status);
     if (status.userspace) smbOn.set(status.serviceRunning);
+    // 本机 IP / 网卡可能运行期变化（DHCP、切换网络），也需定期刷新；
+    // 远程端首次 poll 完成后这里拿到的是 A 机真实地址，访问信息不会再留空。
+    try {
+      primaryIp.set(nas.primaryIp());
+      interfaces.set(nas.interfaces());
+    } catch {
+      // 读取失败时保留当前显示。
+    }
+    // 远程管理改的是同一个 ServiceManager，本地事件流不保证收到配置变更；
+    // 定时比对 config() 指纹，变化即刷新本机派生状态（延迟 ≤300ms）。
+    try {
+      const current = nas.config();
+      const snapshot = JSON.stringify(current);
+      if (snapshot !== lastConfigSnapshot) {
+        lastConfigSnapshot = snapshot;
+        syncFromConfig();
+      }
+    } catch {
+      // 配置读取失败时保留当前显示。
+    }
   }, 300);
 
   // mDNS 持续监听；每 10 秒主动重新查询一次，加速新设备或改名设备的出现。
@@ -482,6 +503,25 @@ function App() {
     }
   };
 
+  const importWebInterface = async () => {
+    if (androidStorage().supported) {
+      openAndroidDirectoryPicker("web");
+      return;
+    }
+    if (picking()) return;
+    picking.set(true);
+    try {
+      const paths = await nas.pickFolder();
+      if (paths.length === 0) return;
+      const count = nas.importWebDir(paths[0]);
+      logs.update((l) => [...l, `已导入 Web 管理界面（${count} 个文件），立即生效`].slice(-100));
+    } catch (e) {
+      logs.update((l) => [...l, `导入 Web 界面失败: ${String(e)}`].slice(-100));
+    } finally {
+      picking.set(false);
+    }
+  };
+
   const toggleMdns = (checked: boolean) => {
     try {
       nas.setMdns(checked);
@@ -537,7 +577,8 @@ function App() {
     }
   };
 
-  const openAndroidDirectoryPicker = () => {
+  const openAndroidDirectoryPicker = (mode: "share" | "web" = "share") => {
+    dirPickerMode.set(mode);
     dirListing.set(null);
     dirError.set("");
     dirPickerOpen.set(true);
@@ -559,14 +600,19 @@ function App() {
     const listing = dirListing();
     if (!listing || dirBusy()) return;
     try {
-      nas.addShareDir(listing.path);
-      shareDirs.set(nas.config().shareDirs);
-      restartFtpIfRunning();
-      logs.update((l) => [...l, `已添加分享目录: ${listing.path}`].slice(-100));
+      if (dirPickerMode() === "web") {
+        const count = nas.importWebDir(listing.path);
+        logs.update((l) => [...l, `已导入 Web 管理界面（${count} 个文件），立即生效`].slice(-100));
+      } else {
+        nas.addShareDir(listing.path);
+        shareDirs.set(nas.config().shareDirs);
+        restartFtpIfRunning();
+        logs.update((l) => [...l, `已添加分享目录: ${listing.path}`].slice(-100));
+      }
       closeAndroidDirectoryPicker();
     } catch (e) {
       dirError.set(String(e));
-      logs.update((l) => [...l, `添加目录失败: ${String(e)}`].slice(-100));
+      logs.update((l) => [...l, `${dirPickerMode() === "web" ? "导入界面" : "添加目录"}失败: ${String(e)}`].slice(-100));
     }
   };
 
@@ -731,6 +777,45 @@ function App() {
       logs.update((l) => [...l, `已复制 SMB 临时账号${label}`].slice(-100));
     } catch (e) {
       logs.update((l) => [...l, `复制 SMB 临时账号${label}失败: ${String(e)}`].slice(-100));
+    }
+  };
+
+  // 上一次已同步到 UI 的配置快照指纹（非响应式，仅用于检测变化）。
+  // 本机与远程管理共用同一个 ServiceManager，远程改配置会直接改 A 机内存与磁盘配置，
+  // 但 native 不发布“配置已变更”事件，故由本机定时比对 config() 感知并刷新派生状态。
+  let lastConfigSnapshot = JSON.stringify(cfg());
+
+  const syncFromConfig = () => {
+    let next: ConfigJs;
+    try {
+      next = nas.config();
+    } catch {
+      return;
+    }
+    const prev = cfg();
+    // 可编辑输入框：仅在用户未改动（与上次同步值一致）时才覆盖，避免打字被打断。
+    if (webdavPort() === prev.webdavPort) webdavPort.set(next.webdavPort);
+    if (smbPort() === prev.smbPort) smbPort.set(next.smbPort);
+    if (adminPort() === prev.adminPort) adminPort.set(next.adminPort);
+    if (ztInput() === prev.ztNetworkId) ztInput.set(next.ztNetworkId);
+    if (username() === prev.username) username.set(next.username);
+    if (password() === prev.password) password.set(next.password);
+    // 开关、目录与状态类直接同步。
+    shareDirs.set(next.shareDirs);
+    ftpOn.set(next.ftpEnabled);
+    webdavOn.set(next.webdavEnabled);
+    mdnsOn.set(next.mdnsEnabled);
+    if (!smbUserspace()) smbOn.set(next.smbEnabled);
+    smbTempOn.set(next.smbTempAccount);
+    ftpsOn.set(next.ftpsEnabled);
+    backgroundMode.set(next.backgroundMode);
+    adminOn.set(next.adminEnabled);
+    cfg.set(next);
+    try {
+      ftpsInfo.set(nas.ftpsInfo());
+      adminUrl.set(nas.adminUrl());
+    } catch {
+      // 只读辅助信息获取失败时保留当前显示。
     }
   };
 
@@ -980,8 +1065,16 @@ function App() {
       <View class="gap-4">
         <Card>
           <SectionTitle
-            title="添加 Android 分享目录"
-            subtitle={androidStorage().granted ? "直接共享原文件夹，不复制文件" : "先允许“所有文件访问”，才能读取设备上的原目录"}
+            title={dirPickerMode() === "web" ? "选择 Web 管理界面目录" : "添加 Android 分享目录"}
+            subtitle={
+              dirPickerMode() === "web"
+                ? androidStorage().granted
+                  ? "选中存放 nsh web 打包产物的目录，导入后管理界面立即生效"
+                  : "先允许“所有文件访问”，才能读取设备上的 Web 界面目录"
+                : androidStorage().granted
+                  ? "直接共享原文件夹，不复制文件"
+                  : "先允许“所有文件访问”，才能读取设备上的原目录"
+            }
             right={
               <Tag
                 label={androidStorage().granted ? "已授权" : "待授权"}
@@ -1030,7 +1123,13 @@ function App() {
                     testID="android-dir-up"
                   />
                   <ActionButton
-                    label={dirBusy() ? "读取中…" : "选择当前目录"}
+                    label={
+                      dirBusy()
+                        ? "读取中…"
+                        : dirPickerMode() === "web"
+                          ? "导入此目录"
+                          : "选择当前目录"
+                    }
                     tone="primary"
                     small
                     disabled={dirBusy() || !dirListing()}
@@ -1066,7 +1165,9 @@ function App() {
             <View class="gap-3">
               <View class="gap-1 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
                 <Text class="text-xs leading-5 text-card-foreground">
-                  为了直接共享原目录，需要允许 NSH NAS 访问设备上的所有文件。这个权限只用于浏览并共享你主动选择的目录；不会上传或删除其他文件。
+                  {dirPickerMode() === "web"
+                    ? "为了读取 Web 界面目录，需要允许 NSH NAS 访问设备上的所有文件。导入时只会把所选目录复制到应用私有目录，不会上传或删除其他文件。"
+                    : "为了直接共享原目录，需要允许 NSH NAS 访问设备上的所有文件。这个权限只用于浏览并共享你主动选择的目录；不会上传或删除其他文件。"}
                 </Text>
                 <Text class="text-[11px] leading-4 text-muted-foreground">{androidStorage().detail}</Text>
               </View>
@@ -1543,6 +1644,21 @@ function App() {
                 testID="admin-toggle"
               />
             </View>
+            <View class="gap-2 rounded-xl border border-border bg-secondary/35 px-3 py-2.5">
+              <Text class="text-xs leading-5 text-muted-foreground">
+                B 机浏览器需要一份 Web 管理界面。点击下方按钮选择由 <Text class="font-mono">nsh package --target web</Text> 生成的产物目录，应用会自行导入到私有目录（无需 root / adb），导入后立即生效，重复导入即更新界面。
+              </Text>
+              <View class="flex-row flex-wrap gap-2">
+                <ActionButton
+                  label={picking() ? "读取中…" : "导入 Web 界面"}
+                  small
+                  tone="primary"
+                  disabled={picking()}
+                  onPress={() => void importWebInterface()}
+                  testID="import-web-dir"
+                />
+              </View>
+            </View>
             <If when={adminOn()}>
               <View class="gap-3">
                 <Field label="管理端口" hint="1-65535，默认 8088，修改后立即生效">
@@ -1560,7 +1676,7 @@ function App() {
                   <Text class="text-xs font-medium text-info">远程管理地址</Text>
                   <KeyValue label="地址" value={adminUrl()} mono />
                   <Text class="text-[11px] leading-5 text-info">
-                    在浏览器打开该地址，输入上方设置的用户名和密码即可登录。管理界面文件需放在本机数据目录的 web 子目录中。管理接口为明文 HTTP + Basic Auth，请仅在可信局域网或 ZeroTier 虚拟网内使用。
+                    在浏览器打开该地址，输入上方设置的用户名和密码即可登录。管理接口为明文 HTTP + Basic Auth，请仅在可信局域网或 ZeroTier 虚拟网内使用。
                   </Text>
                 </View>
               </View>
@@ -1655,32 +1771,39 @@ function App() {
     return (
       <View class="flex-1" style={{ flex: 1, minHeight: 0 }}>
         <If
-          when={tab() === "logs"}
+          when={dirPickerOpen() && dirPickerMode() === "web"}
           else={
-            <Scroll class="flex-1" style={{ flex: 1 }} testID="main-scroll">
-              <View class="gap-4 p-4 md:p-6" style={{ width: "100%" }}>
-                <If when={tab() === "overview"}>
-                  <OverviewPage />
-                </If>
-                <If when={tab() === "shares"}>
-                  <SharesPage />
-                </If>
-                <If when={tab() === "network"}>
-                  <NetworkPage />
-                </If>
-                <If when={tab() === "security"}>
-                  <SecurityPage />
-                </If>
-                <If when={tab() === "settings"}>
-                  <SettingsPage />
-                </If>
+            <If
+              when={tab() === "logs"}
+              else={
+                <Scroll class="flex-1" style={{ flex: 1 }} testID="main-scroll">
+                  <View class="gap-4 p-4 md:p-6" style={{ width: "100%" }}>
+                    <If when={tab() === "overview"}>
+                      <OverviewPage />
+                    </If>
+                    <If when={tab() === "shares"}>
+                      <SharesPage />
+                    </If>
+                    <If when={tab() === "network"}>
+                      <NetworkPage />
+                    </If>
+                    <If when={tab() === "security"}>
+                      <SecurityPage />
+                    </If>
+                    <If when={tab() === "settings"}>
+                      <SettingsPage />
+                    </If>
+                  </View>
+                </Scroll>
+              }
+            >
+              <View class="flex-1 gap-4 p-4 md:p-6" style={{ flex: 1, minHeight: 0 }}>
+                <LogsPage />
               </View>
-            </Scroll>
+            </If>
           }
         >
-          <View class="flex-1 gap-4 p-4 md:p-6" style={{ flex: 1, minHeight: 0 }}>
-            <LogsPage />
-          </View>
+          <AndroidDirectoryPicker />
         </If>
       </View>
     );
