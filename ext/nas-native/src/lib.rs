@@ -52,6 +52,9 @@ static MANAGER: OnceLock<ServiceManager> = OnceLock::new();
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn manager() -> &'static ServiceManager {
+    // Android 的 engine context 仅存在于 NSH 引擎线程；在后台管理请求到来前先缓存数据目录。
+    #[cfg(target_os = "android")]
+    crate::config::remember_app_data_dir();
     MANAGER.get_or_init(|| {
         ServiceManager::new().unwrap_or_else(|e| {
             log::error!("初始化服务管理器失败: {e}");

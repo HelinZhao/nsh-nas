@@ -157,10 +157,31 @@ pub fn is_readonly_path(readonly_dirs: &[PathBuf], path: &Path) -> bool {
     readonly_dirs.iter().any(|ro| path.starts_with(ro))
 }
 
+/// Android 应用数据目录。`nsh_core::data_dir()` 只在 NSH 引擎线程上有值，
+/// 远程管理等后台线程调用时必须使用启动时缓存的路径，否则会退回到只读的 `/`。
+#[cfg(target_os = "android")]
+static ANDROID_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 在 NSH 引擎线程上缓存 Android 应用数据目录，供后台线程使用。
+#[cfg(target_os = "android")]
+pub fn remember_app_data_dir() {
+    if let Some(dir) = nsh_core::data_dir() {
+        let _ = ANDROID_DATA_DIR.set(dir);
+    }
+}
+
+#[cfg(target_os = "android")]
+fn app_data_dir() -> Option<PathBuf> {
+    ANDROID_DATA_DIR
+        .get()
+        .cloned()
+        .or_else(nsh_core::data_dir)
+}
+
 /// 默认共享目录：用户主目录下的 `NSH-NAS-Share`。
 pub fn default_share_dir() -> PathBuf {
     #[cfg(target_os = "android")]
-    if let Some(dir) = nsh_core::data_dir() {
+    if let Some(dir) = app_data_dir() {
         return dir.join("shares");
     }
     let home = std::env::var_os("USERPROFILE")
@@ -182,7 +203,7 @@ pub fn config_path() -> PathBuf {
                 .join("AppData\\Roaming")
         });
     #[cfg(target_os = "android")]
-    let base = nsh_core::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let base = app_data_dir().unwrap_or_else(|| PathBuf::from("."));
     #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)

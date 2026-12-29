@@ -486,7 +486,7 @@ mod imp {
 mod imp {
     use super::*;
 
-    pub fn activate(_: &[String]) -> Result<SmbCredentials, String> {
+    pub fn activate(_: &[String], _: &[String]) -> Result<SmbCredentials, String> {
         Err("SMB 临时账号仅支持 Windows".to_owned())
     }
 
