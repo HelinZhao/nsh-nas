@@ -1,5 +1,5 @@
 import { Text, View, type JSX } from "nsh";
-import { Input, Switch } from "nsh/base";
+import { Button, Input, Switch } from "nsh/base";
 
 export type ButtonTone = "primary" | "secondary" | "ghost" | "danger" | "success";
 
@@ -30,13 +30,11 @@ export function ActionButton(props: {
     }
   };
   return (
-    <View
-      role="button"
+    <Button
+      disabled={props.disabled ?? false}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       testID={props.testID}
-      onPress={() => {
-        if (!props.disabled) props.onPress?.();
-      }}
+      onPress={() => props.onPress?.()}
       activeStyle={{ opacity: 0.72 }}
       class={
         "flex-row items-center gap-2 rounded-lg border " +
@@ -59,7 +57,7 @@ export function ActionButton(props: {
       >
         {props.label}
       </Text>
-    </View>
+    </Button>
   );
 }
 

@@ -3,6 +3,7 @@ import {
   computed,
   effect,
   Image,
+  List,
   mount,
   platform,
   Scroll,
@@ -14,7 +15,7 @@ import {
   type ViewRef,
 } from "nsh";
 import { Application, Tray, Window, type WindowRef } from "nsh/desktop";
-import { AlertDialog } from "nsh/base";
+import { AlertDialog, Tab, Tabs } from "nsh/base";
 import logo from "./icon.png";
 import {
   nas,
@@ -843,23 +844,22 @@ function App() {
   function NavItem(props: { item: (typeof tabs)[number] }) {
     const active = () => tab() === props.item.key;
     return (
-      <View
-        role="button"
+      <Tab
+        selected={active()}
         accessibilityLabel={props.item.label}
         testID={"tab-" + props.item.key}
         onPress={() => tab.set(props.item.key)}
-        activeStyle={{ opacity: 0.72 }}
-        class={"flex-row items-center gap-3 rounded-xl px-3 py-2.5 " + (active() ? "bg-accent" : "bg-transparent")}
+        class="group flex-row items-center gap-3 rounded-xl px-3 py-2.5"
       >
-        <View class={"h-7 w-7 items-center justify-center rounded-lg " + (active() ? "bg-primary" : "bg-secondary")}>
-          <Text class={"text-sm font-semibold " + (active() ? "text-primary-foreground" : "text-muted-foreground")}>
+        <View class="h-7 w-7 items-center justify-center rounded-lg bg-secondary transition-colors duration-150 motion-reduce:transition-none group-selected:bg-primary">
+          <Text class="text-sm font-semibold text-muted-foreground transition-colors duration-150 motion-reduce:transition-none group-selected:text-primary-foreground">
             {props.item.glyph}
           </Text>
         </View>
-        <Text class={"text-sm " + (active() ? "font-semibold text-accent-foreground" : "text-sidebar-foreground")}>
+        <Text class="text-sm text-sidebar-foreground transition-colors duration-150 motion-reduce:transition-none group-selected:font-semibold group-selected:text-accent-foreground">
           {props.item.label}
         </Text>
-      </View>
+      </Tab>
     );
   }
 
@@ -873,11 +873,16 @@ function App() {
             <Text class="text-[10px] font-semibold tracking-widest text-muted-foreground">NETWORK STORAGE</Text>
           </View>
         </View>
-        <View class="gap-1.5">
+        <Tabs
+          orientation="vertical"
+          accessibilityLabel="主导航"
+          indicatorClass="inset-x-0 rounded-xl bg-accent"
+          class="gap-1.5"
+        >
           {tabs.map((item) => (
             <NavItem item={item} />
           ))}
-        </View>
+        </Tabs>
         <View class="flex-1" />
         <View class="gap-2 rounded-2xl border border-sidebar-border bg-card p-3">
           <View class="flex-row items-center justify-between gap-2">
@@ -938,26 +943,32 @@ function App() {
 
   function MobileNav() {
     return (
-      <View class="flex-row gap-1 border-b border-border bg-background px-3 py-2">
+      <Tabs
+        orientation="horizontal"
+        accessibilityLabel="主导航"
+        indicatorClass="inset-y-0 rounded-lg bg-accent"
+        class="flex-row gap-1 border-b border-border bg-background px-3 py-2"
+      >
         {tabs.map((item) => {
           const active = () => tab() === item.key;
           return (
-            <View
-              role="button"
+            <Tab
+              selected={active()}
               accessibilityLabel={item.label}
               testID={"tab-" + item.key}
               onPress={() => tab.set(item.key)}
-              activeStyle={{ opacity: 0.72 }}
-              class={"flex-1 items-center gap-0.5 rounded-lg py-1.5 " + (active() ? "bg-accent" : "bg-transparent")}
+              class="group flex-1 items-center gap-0.5 rounded-lg py-1.5"
             >
-              <Text class={"text-sm " + (active() ? "text-accent-foreground" : "text-muted-foreground")}>{item.glyph}</Text>
-              <Text class={"text-[10px] " + (active() ? "font-semibold text-accent-foreground" : "text-muted-foreground")}>
+              <Text class="text-sm text-muted-foreground transition-colors duration-150 motion-reduce:transition-none group-selected:text-accent-foreground">
+                {item.glyph}
+              </Text>
+              <Text class="text-[10px] text-muted-foreground transition-colors duration-150 motion-reduce:transition-none group-selected:font-semibold group-selected:text-accent-foreground">
                 {item.label}
               </Text>
-            </View>
+            </Tab>
           );
         })}
-      </View>
+      </Tabs>
     );
   }
 
@@ -1170,18 +1181,26 @@ function App() {
                 <If
                   when={entries().length === 0 && !dirBusy()}
                   else={
-                    <View class="gap-1 rounded-xl border border-border p-2">
-                      {entries().map((entry) => (
+                    <List
+                      each={entries()}
+                      keyExtractor={(entry) => entry.path}
+                      estimatedItemSize={36}
+                      viewport="parent"
+                      class="rounded-xl border border-border"
+                      contentClass="gap-1 p-2"
+                      testID="android-dir-list"
+                    >
+                      {(entry) => (
                         <ActionButton
-                          label={entry.name}
+                          label={entry().name}
                           align="start"
                           class="w-full"
                           disabled={dirBusy()}
-                          onPress={() => loadDirectory(entry.path)}
-                          testID={`android-dir-${entry.name}`}
+                          onPress={() => loadDirectory(entry().path)}
+                          testID={`android-dir-${entry().name}`}
                         />
-                      ))}
-                    </View>
+                      )}
+                    </List>
                   }
                 >
                   <Empty title="这里没有子文件夹" detail="可以选择当前目录，或点“上一级”返回。" />
@@ -1832,7 +1851,11 @@ function App() {
             </If>
           }
         >
-          <DirectoryBrowser />
+          <Scroll class="flex-1" style={{ flex: 1 }} testID="web-dir-scroll">
+            <View class="gap-4 p-4 md:p-6" style={{ width: "100%" }}>
+              <DirectoryBrowser />
+            </View>
+          </Scroll>
         </If>
       </View>
     );

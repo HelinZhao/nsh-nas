@@ -8,14 +8,14 @@ The UI follows the blue/slate console language of the neighbouring `ssh-http-pro
 
 ## UI layer
 
-`src/ui.tsx` owns the app's presentational primitives: `Card`, `SectionTitle`, `ActionButton`, `TextInput`, `ToggleRow`, `StatusPill`, `Tag`, `Empty`, `Divider`, `KeyValue` and `Field`. `ActionButton` uses a pressable View with a role and accessible name; inputs and switches keep the behavior of `nsh/base`.
+`src/ui.tsx` owns the app's presentational primitives: `Card`, `SectionTitle`, `ActionButton`, `TextInput`, `ToggleRow`, `StatusPill`, `Tag`, `Empty`, `Divider`, `KeyValue` and `Field`. `ActionButton` wraps `nsh/base`'s `Button`, and inputs and switches keep the behavior of `nsh/base`. Navigation (`Sidebar` and `MobileNav`) uses `nsh/base`'s `Tabs` / `Tab` with one sliding `indicatorClass`; the directory browser uses `nsh`'s virtualized `List`.
 
 ## Motion inventory
 
 | Change | Tool | Notes |
 | --- | --- | --- |
-| Sidebar / mobile destinations | Selected tile and text color change | Instant selection with clear filled icon tile; no ambient motion. |
-| Action button press | `activeStyle` opacity | Immediate press feedback; disabled buttons do not act. |
+| Sidebar / mobile destinations | One sliding `Tabs` indicator (`indicatorClass`), native spring | `base` selection background slides to the chosen tab; tile and text colors cross-fade with `transition-colors duration-150`. Reduced motion makes the indicator and color change instant. |
+| Action button press | `activeStyle` opacity | Immediate press feedback; `nsh/base` `Button` disables natively. |
 | Input focus | `nsh/base` input focus state | Standard focus behavior from the native control. |
 | Background mode and startup switches | Track/thumb transitions | Existing `Switch` transition; checked state indicates the confirmed value. |
 | Theme option selection | Border, fill and foreground change | Three icon options drawn on `Canvas`; the selected option uses the primary fill. |
