@@ -26,6 +26,7 @@ export interface ConfigJs {
   ftpPort: number;
   shareDir: string;
   shareDirs: string[];
+  readonlyDirs: string[];
   ftpEnabled: boolean;
   mdnsEnabled: boolean;
   username: string;
@@ -108,6 +109,8 @@ export interface NasClient {
   listDirAsync(path: string): Promise<AndroidDirectoryJs>;
   addShareDir(path: string): void;
   removeShareDir(path: string): void;
+  /** 设置某个分享目录的只读权限（对其所有子目录生效）。 */
+  setShareReadonly(path: string, readOnly: boolean): void;
   setPassword(username: string, password: string): void;
   setZtNetwork(networkId: string): void;
   ztStatus(): ZtStatusJs;

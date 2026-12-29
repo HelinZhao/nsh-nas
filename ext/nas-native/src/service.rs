@@ -137,9 +137,15 @@ impl ServiceManager {
         } else {
             None
         };
+        let readonly_dirs: Vec<std::path::PathBuf> = cfg
+            .effective_readonly_dirs()
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
         Ok(FtpOptions {
             port: cfg.ftp_port,
             share_dirs: dirs,
+            readonly_dirs,
             username: cfg.username.clone(),
             password: cfg.password.clone(),
             tls,
@@ -211,9 +217,11 @@ impl ServiceManager {
         let log: Arc<crate::ftp::LogFn> = Arc::new(move |msg: &str| {
             let _ = log_tx.send(AppEvent::Log(msg.to_owned()));
         });
+        let readonly = cfg.effective_readonly_dirs();
         let server = crate::smb_userspace::start(
             cfg.smb_port,
             &dirs,
+            &readonly,
             &cfg.username,
             &cfg.password,
             log,
@@ -282,9 +290,15 @@ impl ServiceManager {
         } else {
             None
         };
+        let readonly_dirs: Vec<std::path::PathBuf> = cfg
+            .effective_readonly_dirs()
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
         Ok(WebDavOptions {
             port: cfg.webdav_port,
             share_dirs: dirs,
+            readonly_dirs,
             username: cfg.username.clone(),
             password: cfg.password.clone(),
             tls,
@@ -481,9 +495,10 @@ impl ServiceManager {
         {
         if enabled {
             let dirs = cfg.effective_dirs();
-            crate::smb::apply(&dirs)?;
+            let readonly = cfg.effective_readonly_dirs();
+            crate::smb::apply(&dirs, &readonly)?;
             if cfg.smb_temp_account {
-                if let Err(e) = crate::smb_account::activate(&dirs) {
+                if let Err(e) = crate::smb_account::activate(&dirs, &readonly) {
                     // 账号/授权失败时不留下没有专用凭据的共享半成品。
                     let _ = crate::smb::clear();
                     let _ = crate::smb_account::cleanup();
@@ -621,11 +636,12 @@ impl ServiceManager {
         {
         if cfg.smb_enabled {
             let dirs = cfg.effective_dirs();
-            match crate::smb::apply(&dirs) {
+            let readonly = cfg.effective_readonly_dirs();
+            match crate::smb::apply(&dirs, &readonly) {
                 Ok(names) => {
                     let _ = self.tx.send(AppEvent::Log(format!("SMB 共享已就绪: {}", names.join(", "))));
                     if cfg.smb_temp_account {
-                        match crate::smb_account::activate(&dirs) {
+                        match crate::smb_account::activate(&dirs, &readonly) {
                             Ok(credentials) => {
                                 let _ = self.tx.send(AppEvent::Log(format!(
                                     "SMB 临时专用账号已启用: {}",
@@ -749,7 +765,66 @@ impl ServiceManager {
     pub fn remove_share_dir(&self, path: String) -> Result<(), String> {
         let mut cfg = self.config();
         cfg.share_dirs.retain(|d| d != &path);
+        cfg.readonly_dirs.retain(|d| d != &path);
         self.set_config(cfg)
+    }
+
+    /// 设置某个分享目录的只读权限（只读对其所有子目录生效）。
+    /// FTP/WebDAV/SMB 在启动时快照目录权限，变更后需重启已运行的服务。
+    pub fn set_share_readonly(&self, path: String, read_only: bool) -> Result<(), String> {
+        let mut cfg = self.config();
+        if !cfg.effective_dirs().contains(&path) {
+            return Err("该目录不在分享目录中".to_owned());
+        }
+        cfg.readonly_dirs.retain(|d| d != &path);
+        if read_only {
+            cfg.readonly_dirs.push(path);
+        }
+        self.set_config(cfg.clone())?;
+        let mut errors = Vec::new();
+        if cfg.ftp_enabled {
+            self.stop_ftp();
+            if let Err(e) = self.start_ftp() {
+                errors.push(format!("FTP 重启失败: {e}"));
+            }
+        }
+        if cfg.webdav_enabled
+            && let Err(e) = self
+                .set_webdav(false)
+                .and_then(|_| self.set_webdav(true))
+        {
+            errors.push(format!("WebDAV 重启失败: {e}"));
+        }
+        if cfg.smb_enabled {
+            #[cfg(target_os = "android")]
+            {
+                let mut inner = self.inner.lock().unwrap();
+                Self::stop_smb_userspace(&mut inner);
+                if let Err(e) = Self::start_smb_userspace(&mut inner, &cfg, &self.tx) {
+                    errors.push(format!("Android SMB 重启失败: {e}"));
+                } else if let Some(svc) = inner.zt_smb.take() {
+                    svc.stop();
+                    Self::sync_zt_smb(&mut inner, &self.tx);
+                }
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let dirs = cfg.effective_dirs();
+                let readonly = cfg.effective_readonly_dirs();
+                if let Err(e) = crate::smb::apply(&dirs, &readonly) {
+                    errors.push(format!("SMB 共享权限刷新失败: {e}"));
+                } else if cfg.smb_temp_account
+                    && let Err(e) = crate::smb_account::activate(&dirs, &readonly)
+                {
+                    errors.push(format!("SMB 临时账号权限刷新失败: {e}"));
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     /// 设置 FTP / WebDAV / 远程管理的访问凭据（都为空表示匿名；
@@ -887,7 +962,8 @@ impl ServiceManager {
                 return Err("请先开启 SMB 文件共享，再启用临时专用账号".to_owned());
             }
             let dirs = cfg.effective_dirs();
-            crate::smb_account::activate(&dirs)?;
+            let readonly = cfg.effective_readonly_dirs();
+            crate::smb_account::activate(&dirs, &readonly)?;
             cfg.smb_temp_account = true;
         } else {
             crate::smb_account::cleanup()?;

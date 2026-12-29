@@ -26,6 +26,7 @@ function emptyState(): RemoteState {
       ftpPort: 2121,
       shareDir: "",
       shareDirs: [],
+      readonlyDirs: [],
       ftpEnabled: false,
       mdnsEnabled: false,
       username: "",
@@ -289,6 +290,9 @@ export class RemoteNasClient implements NasClient {
   }
   removeShareDir(path: string): void {
     this.call("removeShareDir", [path]);
+  }
+  setShareReadonly(path: string, readOnly: boolean): void {
+    this.call("setShareReadonly", [path, readOnly]);
   }
   setPassword(username: string, password: string): void {
     this.call("setPassword", [username, password]);

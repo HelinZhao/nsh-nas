@@ -86,6 +86,7 @@ pub struct ConfigJs {
     pub ftp_port: u16,
     pub share_dir: String,
     pub share_dirs: Vec<String>,
+    pub readonly_dirs: Vec<String>,
     pub ftp_enabled: bool,
     pub mdns_enabled: bool,
     pub username: String,
@@ -204,11 +205,13 @@ impl Nas {
     pub fn config() -> ConfigJs {
         let c = manager().config();
         let share_dirs = c.effective_dirs();
+        let readonly_dirs = c.effective_readonly_dirs();
         ConfigJs {
             instance_name: c.instance_name,
             ftp_port: c.ftp_port,
             share_dir: c.share_dir,
             share_dirs,
+            readonly_dirs,
             ftp_enabled: c.ftp_enabled,
             mdns_enabled: c.mdns_enabled,
             username: c.username,
@@ -396,6 +399,11 @@ impl Nas {
         manager().remove_share_dir(path)
     }
 
+    /// 设置某个分享目录的只读权限（只读目录禁止上传/修改/删除，对其所有子目录生效）。
+    pub fn set_share_readonly(path: String, read_only: bool) -> Result<(), String> {
+        manager().set_share_readonly(path, read_only)
+    }
+
     /// 设置 FTP 访问密码（用户名 + 密码；都为空表示匿名）。
     pub fn set_password(username: String, password: String) -> Result<(), String> {
         manager().set_password(username, password)
@@ -544,6 +552,7 @@ impl Nas {
             ftp_port: 2121,
             share_dir: String::new(),
             share_dirs: Vec::new(),
+            readonly_dirs: Vec::new(),
             ftp_enabled: false,
             mdns_enabled: false,
             username: String::new(),
@@ -591,6 +600,7 @@ impl Nas {
     }
     pub fn add_share_dir(_path: String) -> Result<(), String> { Ok(()) }
     pub fn remove_share_dir(_path: String) -> Result<(), String> { Ok(()) }
+    pub fn set_share_readonly(_path: String, _read_only: bool) -> Result<(), String> { Ok(()) }
     pub fn set_password(_username: String, _password: String) -> Result<(), String> { Ok(()) }
     pub fn set_zt_network(_network_id: String) -> Result<(), String> { Ok(()) }
     pub fn zt_status() -> ZtStatusJs {

@@ -15,6 +15,8 @@ const NERR_SUCCESS: u32 = 0;
 const MAX_PREFERRED_LENGTH: u32 = u32::MAX;
 const STYPE_DISKTREE: u32 = 0;
 const ACCESS_ALL: u32 = 0x7F;
+/// 共享级只读权限（ACCESS_READ）：只读分享目录仅允许读取与列目录。
+const ACCESS_READ_ONLY: u32 = 0x1;
 const SHARE_PREFIX: &str = "NSHNAS_";
 
 #[repr(C)]
@@ -281,7 +283,7 @@ pub fn clear() -> Result<usize, String> {
 
 /// 把分享目录发布为 Windows SMB 共享（先清理旧共享，再逐个建立）。
 #[cfg(target_os = "windows")]
-pub fn apply(dirs: &[String]) -> Result<Vec<String>, String> {
+pub fn apply(dirs: &[String], readonly_dirs: &[String]) -> Result<Vec<String>, String> {
     if !is_admin() {
         return Err("创建 SMB 共享需要管理员权限，请以管理员身份运行本应用（FTP 不受影响）".into());
     }
@@ -295,11 +297,16 @@ pub fn apply(dirs: &[String]) -> Result<Vec<String>, String> {
         let name_w = to_wide(&netname);
         let remark_w = to_wide("NSH NAS 共享");
         let path_w = to_wide(dir);
+        let permissions = if readonly_dirs.iter().any(|ro| ro == dir) {
+            ACCESS_READ_ONLY
+        } else {
+            ACCESS_ALL
+        };
         let info = SHARE_INFO_2 {
             shi2_netname: name_w.as_ptr(),
             shi2_type: STYPE_DISKTREE,
             shi2_remark: remark_w.as_ptr(),
-            shi2_permissions: ACCESS_ALL,
+            shi2_permissions: permissions,
             shi2_max_uses: u32::MAX, // 无限制
             shi2_current_uses: 0,
             shi2_path: path_w.as_ptr(),
@@ -334,7 +341,7 @@ pub fn our_shares() -> Result<Vec<String>, String> { Ok(Vec::new()) }
 #[cfg(not(target_os = "windows"))]
 pub fn clear() -> Result<usize, String> { Ok(0) }
 #[cfg(not(target_os = "windows"))]
-pub fn apply(_: &[String]) -> Result<Vec<String>, String> { Err("SMB 仅支持 Windows".into()) }
+pub fn apply(_: &[String], _: &[String]) -> Result<Vec<String>, String> { Err("SMB 仅支持 Windows".into()) }
 
 #[cfg(test)]
 mod tests {

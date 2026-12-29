@@ -24,6 +24,8 @@ use crate::http::{basic_auth_ok, connect_close, read_request, send_response, Res
 pub struct WebDavOptions {
     pub port: u16,
     pub share_dirs: Vec<PathBuf>,
+    /// 只读分享目录（真实路径）；其下所有写方法被拒绝。
+    pub readonly_dirs: Vec<PathBuf>,
     pub username: String,
     pub password: String,
     /// 可选 TLS 配置（Some 时强制 HTTPS，认证凭据与 FTPS 共用）。
@@ -38,6 +40,11 @@ impl WebDavOptions {
                 .map(|n| n.to_string_lossy() == alias)
                 .unwrap_or(false)
         })
+    }
+
+    /// 真实路径是否位于只读分享目录内（含子目录）。
+    pub(crate) fn is_readonly(&self, real: &Path) -> bool {
+        crate::config::is_readonly_path(&self.readonly_dirs, real)
     }
 }
 
@@ -336,9 +343,19 @@ fn dispatch(
         "DELETE" => handle_delete(target, opts),
         "MKCOL" => handle_mkcol(target, opts),
         "COPY" | "MOVE" => handle_copy_move(method, target, headers, opts),
-        "LOCK" => handle_lock(target),
+        "LOCK" => match resolve_virtual(opts, target) {
+            Some(real) if opts.is_readonly(&real) => {
+                Response::text(403, "Forbidden", "Read-only share")
+            }
+            _ => handle_lock(target),
+        },
         "UNLOCK" => Response::new(204, "No Content"),
-        "PROPPATCH" => handle_proppatch(body),
+        "PROPPATCH" => match resolve_virtual(opts, target) {
+            Some(real) if opts.is_readonly(&real) => {
+                Response::text(403, "Forbidden", "Read-only share")
+            }
+            _ => handle_proppatch(body),
+        },
         _ => Response::text(405, "Method Not Allowed", "Method not allowed"),
     }
 }
@@ -562,6 +579,9 @@ fn handle_put(target: &str, body: &[u8], opts: &WebDavOptions) -> Response {
     let Some(real) = resolve_virtual(opts, target) else {
         return Response::text(403, "Forbidden", "Forbidden");
     };
+    if opts.is_readonly(&real) {
+        return Response::text(403, "Forbidden", "Read-only share");
+    }
     if let Some(parent) = real.parent() {
         if fs::create_dir_all(parent).is_err() {
             return Response::text(409, "Conflict", "Cannot create parent");
@@ -578,6 +598,9 @@ fn handle_delete(target: &str, opts: &WebDavOptions) -> Response {
     let Some(real) = resolve_virtual(opts, target) else {
         return Response::text(403, "Forbidden", "Forbidden");
     };
+    if opts.is_readonly(&real) {
+        return Response::text(403, "Forbidden", "Read-only share");
+    }
     // 不允许删除分享目录本身。
     if opts.share_dirs.iter().any(|r| r == &real) {
         return Response::text(403, "Forbidden", "Cannot delete share root");
@@ -601,6 +624,9 @@ fn handle_mkcol(target: &str, opts: &WebDavOptions) -> Response {
     let Some(real) = resolve_virtual(opts, target) else {
         return Response::text(403, "Forbidden", "Forbidden");
     };
+    if opts.is_readonly(&real) {
+        return Response::text(403, "Forbidden", "Read-only share");
+    }
     if real.exists() {
         return Response::text(405, "Method Not Allowed", "Already exists");
     }
@@ -632,6 +658,10 @@ fn handle_copy_move(
     let (Some(src), Some(dst)) = (resolve_virtual(opts, target), resolve_virtual(opts, &dest)) else {
         return Response::text(403, "Forbidden", "Forbidden");
     };
+    // MOVE 会删除源，COPY/MOVE 都会写入目标；任一侧只读都必须拒绝。
+    if opts.is_readonly(&src) || opts.is_readonly(&dst) {
+        return Response::text(403, "Forbidden", "Read-only share");
+    }
     if opts.share_dirs.iter().any(|r| r == &src) || opts.share_dirs.iter().any(|r| r == &dst) {
         return Response::text(403, "Forbidden", "Cannot move share root");
     }
@@ -857,6 +887,7 @@ mod tests {
         WebDavOptions {
             port: 0,
             share_dirs: vec![PathBuf::from("/tmp/photos"), PathBuf::from("/tmp/docs")],
+            readonly_dirs: Vec::new(),
             username: String::new(),
             password: String::new(),
             tls: None,
@@ -918,6 +949,7 @@ mod tests {
         let o = WebDavOptions {
             port,
             share_dirs: vec![root.clone()],
+            readonly_dirs: Vec::new(),
             username: String::new(),
             password: String::new(),
             tls: None,
@@ -989,6 +1021,54 @@ mod tests {
     }
 
     #[test]
+    fn write_methods_reject_readonly_share() {
+        let base = std::env::temp_dir().join(format!("nsh_webdav_readonly_{}", std::process::id()));
+        let root = base.join("share");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("existing.txt"), b"keep").unwrap();
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let o = WebDavOptions {
+            port,
+            share_dirs: vec![root.clone()],
+            readonly_dirs: vec![root.clone()],
+            username: String::new(),
+            password: String::new(),
+            tls: None,
+        };
+        let server = start(o, Arc::new(|_| {})).unwrap();
+        let addr = ("127.0.0.1", port);
+        let request = |raw: &str| -> u16 {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.write_all(raw.as_bytes()).unwrap();
+            let mut all = Vec::new();
+            s.read_to_end(&mut all).unwrap();
+            String::from_utf8_lossy(&all)
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0)
+        };
+
+        // 读操作仍正常。
+        assert_eq!(request("GET /share/existing.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), 200);
+        // 写操作全部拒绝，且子目录同样生效。
+        assert_eq!(request("PUT /share/new.txt HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"), 403);
+        assert_eq!(request("MKCOL /share/sub HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), 403);
+        assert_eq!(request("DELETE /share/existing.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), 403);
+        assert_eq!(request("MOVE /share/existing.txt HTTP/1.1\r\nHost: localhost\r\nDestination: http://localhost/share/moved.txt\r\nConnection: close\r\n\r\n"), 403);
+        assert_eq!(request("LOCK /share/existing.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), 403);
+        assert_eq!(fs::read_to_string(root.join("existing.txt")).unwrap(), "keep");
+        assert!(!root.join("new.txt").exists());
+
+        server.stop();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn stop_closes_keep_alive_connections() {
         let base = std::env::temp_dir().join(format!("nsh_webdav_keepalive_{}", std::process::id()));
         let root = base.join("share");
@@ -1000,6 +1080,7 @@ mod tests {
         let o = WebDavOptions {
             port,
             share_dirs: vec![root],
+            readonly_dirs: Vec::new(),
             username: String::new(),
             password: String::new(),
             tls: None,

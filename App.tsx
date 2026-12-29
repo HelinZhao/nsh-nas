@@ -1293,6 +1293,14 @@ function App() {
                         </Text>
                       </View>
                       <View class="flex-row items-center gap-1">
+                        <ActionButton
+                          label={cfg().readonlyDirs.includes(p) ? "只读" : "可写"}
+                          small
+                          tone={cfg().readonlyDirs.includes(p) ? "secondary" : "ghost"}
+                          testID={`readonly-share-${index}`}
+                          accessibilityLabel={`${dirName(p)} 读写权限`}
+                          onPress={() => nas.setShareReadonly(p, !cfg().readonlyDirs.includes(p))}
+                        />
                         <If when={!isWeb}>
                           <ActionButton
                             label="打开"

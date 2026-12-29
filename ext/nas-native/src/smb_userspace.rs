@@ -60,6 +60,7 @@ impl SmbUserspaceServer {
 pub fn start(
     port: u16,
     share_dirs: &[String],
+    readonly_dirs: &[String],
     username: &str,
     password: &str,
     log: std::sync::Arc<LogFn>,
@@ -79,8 +80,13 @@ pub fn start(
     for (dir, name) in share_dirs.iter().zip(names.iter()) {
         let backend = smb_server::LocalFsBackend::new(dir)
             .map_err(|e| format!("无法打开 SMB 分享目录 {dir}: {e}"))?;
+        let access = if readonly_dirs.iter().any(|ro| ro == dir) {
+            smb_server::Access::Read
+        } else {
+            smb_server::Access::ReadWrite
+        };
         let mut share = smb_server::Share::new(name.clone(), backend);
-        share = share.user(username, smb_server::Access::ReadWrite);
+        share = share.user(username, access);
         builder = builder.share(share);
     }
     let server = builder
@@ -154,6 +160,7 @@ pub fn start(
 pub fn start(
     _port: u16,
     _share_dirs: &[String],
+    _readonly_dirs: &[String],
     _username: &str,
     _password: &str,
     _log: std::sync::Arc<crate::ftp::LogFn>,

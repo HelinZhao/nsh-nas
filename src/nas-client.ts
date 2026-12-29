@@ -87,6 +87,9 @@ export class LocalNasClient implements NasClient {
   removeShareDir(path: string): void {
     Nas.removeShareDir(path);
   }
+  setShareReadonly(path: string, readOnly: boolean): void {
+    Nas.setShareReadonly(path, readOnly);
+  }
   setPassword(username: string, password: string): void {
     Nas.setPassword(username, password);
   }
@@ -172,6 +175,7 @@ export const nas: NasClient = {
   listDirAsync: (p) => active.listDirAsync(p),
   addShareDir: (p) => active.addShareDir(p),
   removeShareDir: (p) => active.removeShareDir(p),
+  setShareReadonly: (p, r) => active.setShareReadonly(p, r),
   setPassword: (u, p) => active.setPassword(u, p),
   setZtNetwork: (id) => active.setZtNetwork(id),
   ztStatus: () => active.ztStatus(),

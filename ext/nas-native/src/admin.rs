@@ -237,6 +237,7 @@ fn config_json() -> Value {
         "ftpPort": c.ftp_port,
         "shareDir": c.share_dir,
         "shareDirs": c.effective_dirs(),
+        "readonlyDirs": c.effective_readonly_dirs(),
         "ftpEnabled": c.ftp_enabled,
         "mdnsEnabled": c.mdns_enabled,
         "username": c.username,
@@ -425,6 +426,9 @@ fn handle_call(body: &[u8], log: &LogFn) -> Response {
         "setZtNetwork" => mgr.set_zt_network(arg_str(args, 0)?).map(|_| json!(null)),
         "addShareDir" => mgr.add_share_dir(arg_str(args, 0)?).map(|_| json!(null)),
         "removeShareDir" => mgr.remove_share_dir(arg_str(args, 0)?).map(|_| json!(null)),
+        "setShareReadonly" => mgr
+            .set_share_readonly(arg_str(args, 0)?, arg_bool(args, 1)?)
+            .map(|_| json!(null)),
         "refreshDiscovery" => mgr.refresh_discovery().map(|_| json!(null)),
         // 仅本机可用的能力：不通过远程接口暴露
         "pickFolder" | "openFolder" | "openAndroidStorageSettings" | "elevateAndEnableSmb"

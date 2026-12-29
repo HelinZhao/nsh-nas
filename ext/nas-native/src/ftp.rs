@@ -223,6 +223,8 @@ pub struct FtpOptions {
     pub port: u16,
     /// 多个分享目录；每个以其文件夹名作为 FTP 根下的虚拟目录名。
     pub share_dirs: Vec<PathBuf>,
+    /// 只读分享目录（真实路径）；其下所有写操作被拒绝。
+    pub readonly_dirs: Vec<PathBuf>,
     pub username: String,
     pub password: String,
     /// `Some`：在现有端口启用并强制显式 FTPS；`None`：明文 FTP。
@@ -620,6 +622,10 @@ pub(crate) fn serve_session<S: Read + Write + Clone, N: FtpNet>(
             }
             "STOR" | "APPE" => {
                 let path = session.resolve(arg);
+                if session.is_readonly(&path) {
+                    let _ = writer.write_all(b"550 Permission denied: read-only share\r\n");
+                    continue;
+                }
                 let append = upper == "APPE";
                 match std::fs::OpenOptions::new()
                     .write(true)
@@ -681,6 +687,10 @@ pub(crate) fn serve_session<S: Read + Write + Clone, N: FtpNet>(
             }
             "MKD" | "XMKD" => {
                 let path = session.resolve(arg);
+                if session.is_readonly(&path) {
+                    let _ = writer.write_all(b"550 Permission denied: read-only share\r\n");
+                    continue;
+                }
                 match std::fs::create_dir(&path) {
                     Ok(_) => {
                         let _ = writer.write_all(format!("257 \"{}\" created\r\n", arg).as_bytes());
@@ -692,6 +702,10 @@ pub(crate) fn serve_session<S: Read + Write + Clone, N: FtpNet>(
             }
             "RMD" | "XRMD" => {
                 let path = session.resolve(arg);
+                if session.is_readonly(&path) {
+                    let _ = writer.write_all(b"550 Permission denied: read-only share\r\n");
+                    continue;
+                }
                 match std::fs::remove_dir(&path) {
                     Ok(_) => {
                         let _ = writer.write_all(b"250 Directory removed\r\n");
@@ -703,6 +717,10 @@ pub(crate) fn serve_session<S: Read + Write + Clone, N: FtpNet>(
             }
             "DELE" => {
                 let path = session.resolve(arg);
+                if session.is_readonly(&path) {
+                    let _ = writer.write_all(b"550 Permission denied: read-only share\r\n");
+                    continue;
+                }
                 match std::fs::remove_file(&path) {
                     Ok(_) => {
                         let _ = writer.write_all(b"250 File deleted\r\n");
@@ -785,6 +803,13 @@ struct Session<'a, N: FtpNet> {
     secure: bool,
     pbsz: bool,
     prot_private: bool,
+}
+
+impl<N: FtpNet> Session<'_, N> {
+    /// 解析后的真实路径是否命中只读分享目录。
+    fn is_readonly(&self, real: &std::path::Path) -> bool {
+        crate::config::is_readonly_path(&self.opts.readonly_dirs, real)
+    }
 }
 
 struct FileEntry {
@@ -953,6 +978,7 @@ mod tests {
             FtpOptions {
                 port,
                 share_dirs: vec![dir.clone()],
+                readonly_dirs: Vec::new(),
                 username: String::new(),
                 password: String::new(),
                 tls: None,
@@ -998,6 +1024,46 @@ mod tests {
     }
 
     #[test]
+    fn ftp_write_commands_reject_readonly_share() {
+        let dir = std::env::temp_dir().join("nsh-nas-ftp-readonly-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let opts = FtpOptions {
+            port,
+            share_dirs: vec![dir.clone()],
+            readonly_dirs: vec![dir.clone()],
+            username: String::new(),
+            password: String::new(),
+            tls: None,
+        };
+        let log: Arc<LogFn> = Arc::new(|_: &str| {});
+        let server = start(opts, log).expect("FTP 服务应能启动");
+        std::thread::sleep(Duration::from_millis(150));
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("220"));
+        for cmd in [
+            "MKD /nsh-nas-ftp-readonly-test/newdir\r\n",
+            "DELE /nsh-nas-ftp-readonly-test/x.txt\r\n",
+            "RMD /nsh-nas-ftp-readonly-test/olddir\r\n",
+            "STOR /nsh-nas-ftp-readonly-test/upload.txt\r\n",
+        ] {
+            line.clear();
+            stream.write_all(cmd.as_bytes()).unwrap();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("550"), "只读目录应拒绝 {cmd:?}，实际: {line}");
+        }
+        drop(reader);
+        drop(stream);
+        server.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ftp_restart_releases_port_immediately_after_stop() {
         let dir = std::env::temp_dir().join("nsh-nas-ftp-restart-test");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1008,6 +1074,7 @@ mod tests {
         let opts = FtpOptions {
             port,
             share_dirs: vec![dir.clone()],
+            readonly_dirs: Vec::new(),
             username: String::new(),
             password: String::new(),
             tls: None,
@@ -1105,6 +1172,7 @@ mod tests {
             FtpOptions {
                 port,
                 share_dirs: vec![dir_a.clone(), dir_b.clone()],
+                readonly_dirs: Vec::new(),
                 username: String::new(),
                 password: String::new(),
                 tls: None,
@@ -1298,6 +1366,7 @@ mod tests {
             FtpOptions {
                 port,
                 share_dirs: vec![base.clone()],
+                readonly_dirs: Vec::new(),
                 username: "tester".to_owned(),
                 password: "s3cret".to_owned(),
                 tls: Some(crate::ftps::test_server_config()),

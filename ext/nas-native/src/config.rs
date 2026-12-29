@@ -57,6 +57,9 @@ pub struct Config {
     /// 共享目录列表（可多个）。
     #[serde(default)]
     pub share_dirs: Vec<String>,
+    /// 只读分享目录列表（路径与 share_dirs 一致；这些目录禁止上传/修改/删除，对所有访问者生效）。
+    #[serde(default)]
+    pub readonly_dirs: Vec<String>,
     /// 是否启用 FTP。
     pub ftp_enabled: bool,
     /// 是否启用 mDNS 广播。
@@ -127,6 +130,7 @@ impl Default for Config {
             ftp_port: DEFAULT_FTP_PORT,
             share_dir: share.to_string_lossy().into_owned(),
             share_dirs: vec![share.to_string_lossy().into_owned()],
+            readonly_dirs: Vec::new(),
             ftp_enabled: false,
             mdns_enabled: true,
             username: String::new(),
@@ -145,6 +149,12 @@ impl Default for Config {
             admin_web_dir: String::new(),
         }
     }
+}
+
+/// 真实路径是否位于任一只读分享目录内（含其所有子目录与文件）。
+/// `Path::starts_with` 按路径组件比较，子目录自动生效且不会误匹配同前缀目录。
+pub fn is_readonly_path(readonly_dirs: &[PathBuf], path: &Path) -> bool {
+    readonly_dirs.iter().any(|ro| path.starts_with(ro))
 }
 
 /// 默认共享目录：用户主目录下的 `NSH-NAS-Share`。
@@ -222,6 +232,17 @@ impl Config {
         self.share_dirs
             .iter()
             .filter(|d| !d.is_empty() && seen.insert(d.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// 有效的只读分享目录列表（去重、过滤空串，且只保留仍是分享目录的项）。
+    pub fn effective_readonly_dirs(&self) -> Vec<String> {
+        let dirs = self.effective_dirs();
+        let mut seen = std::collections::HashSet::new();
+        self.readonly_dirs
+            .iter()
+            .filter(|d| dirs.contains(d) && seen.insert(d.as_str()))
             .cloned()
             .collect()
     }

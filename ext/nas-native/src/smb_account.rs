@@ -361,13 +361,14 @@ mod imp {
         }
     }
 
-    fn grant_directory(directory: &str, account: &str) -> Result<(), String> {
+    fn grant_directory(directory: &str, account: &str, readonly: bool) -> Result<(), String> {
+        let rights = if readonly { "RX" } else { "M" };
         run_tool(
             "icacls.exe",
             &[
                 directory.to_owned(),
                 "/grant:r".to_owned(),
-                format!("{account}:(OI)(CI)M"),
+                format!("{account}:(OI)(CI){rights}"),
                 "/T".to_owned(),
                 "/C".to_owned(),
                 "/Q".to_owned(),
@@ -420,9 +421,10 @@ mod imp {
         Ok(())
     }
 
-    /// 创建本次会话的专用 SMB 账号并递归授予分享目录 Modify 权限。
+    /// 创建本次会话的专用 SMB 账号并递归授予分享目录权限：
+    /// 普通目录 Modify，只读目录 Read & Execute。
     /// 任何一步失败都会尽最大努力回滚，不留下半成品账号或授权。
-    pub fn activate(dirs: &[String]) -> Result<SmbCredentials, String> {
+    pub fn activate(dirs: &[String], readonly_dirs: &[String]) -> Result<SmbCredentials, String> {
         if !crate::smb::is_admin() {
             return Err("创建 SMB 临时账号需要管理员权限".to_owned());
         }
@@ -445,7 +447,8 @@ mod imp {
                 let _ = cleanup_record(&record);
                 return Err(err);
             }
-            if let Err(e) = grant_directory(directory, &account) {
+            let readonly = readonly_dirs.iter().any(|ro| ro == directory);
+            if let Err(e) = grant_directory(directory, &account, readonly) {
                 let _ = cleanup_record(&record);
                 return Err(format!("授予 SMB 临时账号目录权限失败: {e}"));
             }
@@ -535,7 +538,7 @@ mod tests {
         }
         let dir = std::env::temp_dir().join("nsh-nas-smb-account-nonadmin-test");
         let _ = std::fs::create_dir_all(&dir);
-        let err = activate(&[dir.to_string_lossy().into_owned()]).expect_err("普通权限不能创建账号");
+        let err = activate(&[dir.to_string_lossy().into_owned()], &[]).expect_err("普通权限不能创建账号");
         assert!(err.contains("管理员权限"), "错误应提示管理员权限: {err}");
         assert!(active().is_none());
         assert!(!cleanup().expect("没有状态文件时清理应为空操作"));

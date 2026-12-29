@@ -182,6 +182,19 @@ test("share rows expose an open button before remove", async () => {
   expect(app.layout("id:open-share-0")).not.toBeNull();
 });
 
+test("share row toggles read-only permission", async () => {
+  const app = await open("./App.tsx", { locale: "zh-CN", platform: "windows", width: 1180, height: 840 });
+  await app.press("role:tab[分享目录]");
+  expect(app.layout("id:readonly-share-0")).not.toBeNull();
+  const before = app.texts().filter((t) => t === "只读").length;
+  await app.press("id:readonly-share-0");
+  await app.waitUntil(() => app.texts().filter((t) => t === "只读").length !== before);
+  expect(Math.abs(app.texts().filter((t) => t === "只读").length - before)).toBe(1);
+  // 切回原状态，避免影响同批次其他测试。
+  await app.press("id:readonly-share-0");
+  await app.waitUntil(() => app.texts().filter((t) => t === "只读").length === before);
+});
+
 test("FTPS toggle shows a certificate fingerprint and restores plain FTP", async () => {
   const app = await open("./App.tsx", { locale: "zh-CN", platform: "windows", width: 1180, height: 1000 });
   await app.press("role:tab[安全]");
