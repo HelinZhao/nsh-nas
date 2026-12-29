@@ -1,7 +1,6 @@
 # TODO — NSH NAS 后续待办
 
 ## Android 用户态 SMB 剩余验证
-- [ ] ZeroTier 虚拟网 SMB 真机验证（虚拟 IP:445 → 本机 `smb_port` 代理）。
 - [ ] x86_64 Android 目标打包验证。
 
 ## 远程管理 / UI 观测项

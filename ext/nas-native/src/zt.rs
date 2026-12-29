@@ -117,6 +117,21 @@ fn ensure_node_started() -> Result<(), String> {
             if err != ZTS_ERR_OK {
                 return Err(format!("zts_node_start 失败: {err}"));
             }
+            // zts_node_start 仅在后台线程里 new Node 后立即返回；此时 _node 仍可能为空。
+            // 官方示例先等待节点就绪，再调用 zts_net_join（NodeService::join 不做空指针保护）。
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let id = unsafe { zts_node_get_id() };
+                // ACQUIRE_SERVICE 在节点线程尚未开始运行时返回 ZTS_ERR_SERVICE (-2)，
+                // 这里会被转成 u64 的 0xfffffffffffffffe；不能把它误判为节点 ID。
+                if id != 0 && id != u64::MAX - 1 {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("ZeroTier 节点启动超时：服务线程尚未完成初始化".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             Ok(())
         })
         .clone()
