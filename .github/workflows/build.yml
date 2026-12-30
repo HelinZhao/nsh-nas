@@ -86,8 +86,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ext/nas-native
-      - name: Install clang
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev
+      - name: Install clang & llvm-ar
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev llvm
       - uses: native-shell/setup-nsh@v1
         with:
           version: ${{ env.NSH_VERSION }}
@@ -111,18 +111,26 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      # ubuntu-latest 已预装 Android SDK（cmdline-tools），无需 setup-android@v3：
+      # 该 action 会安装 Google 已废弃的 'tools' 包，导致 Failed to find package 'tools' 失败。
       - name: Install Android SDK packages & NDK r27c
         run: |
-          sdkmanager "platforms;android-36" "build-tools;35.0.1" "platform-tools" "ndk;27.2.12479018"
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -path '*/bin/*' | head -1)
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.1" "platform-tools" "ndk;27.2.12479018"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ext/nas-native
-      - name: Install clang
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev
+      - name: Install clang & llvm-ar
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev llvm
       - uses: native-shell/setup-nsh@v1
         with:
           version: ${{ env.NSH_VERSION }}
