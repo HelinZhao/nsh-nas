@@ -70,8 +70,20 @@ jobs:
       - uses: native-shell/setup-nsh@v1
         with:
           version: ${{ env.NSH_VERSION }}
+      # 安装 Inno Setup 6 后，nsh package 会自动把 .iss 编译为免管理员的 <Name>-setup.exe
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
       - name: nsh package (windows)
-        run: nsh package --target windows -o .nsh/out-windows
+        shell: pwsh
+        run: |
+          nsh package --target windows -o .nsh/out-windows
+          # 若 nsh 未找到 ISCC，手动用 Inno Setup 6 编译安装脚本
+          if (-not (Test-Path ".nsh/out-windows/NSH NAS-setup.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) { $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" }
+            & $iscc ".nsh/out-windows/NSH NAS.iss"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -176,8 +188,20 @@ jobs:
         with:
           version: ${{ env.NSH_VERSION }}
           components: linux-linker
-      - name: nsh package (linux)
-        run: nsh package --target linux -o .nsh/out-linux
+      - name: Install appimagetool
+        run: |
+          curl -fsSL -o /usr/local/bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /usr/local/bin/appimagetool
+      # --format 一次只能传一个；Rust 编译由 target 缓存复用，后两条很快。
+      # deb / rpm 无需额外工具；appimage 需要 appimagetool，无 FUSE 时设 APPIMAGE_EXTRACT_AND_RUN=1。
+      - name: nsh package (linux: deb / rpm / AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          nsh package --target linux --format deb -o .nsh/out-linux
+          nsh package --target linux --format rpm -o .nsh/out-linux
+          nsh package --target linux --format appimage -o .nsh/out-linux
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -232,7 +256,7 @@ jobs:
           path: .nsh/out-ios/
           if-no-files-found: error
 
-  # 仅在推送 v* tag 时执行：下载各平台产物，按平台打包成带版本号的压缩包并发布 Release。
+  # 仅在推送 v* tag 时执行：下载各平台产物，精选原生安装包统一命名后发布 Release。
   # needs 覆盖全部检查与打包 job，任一失败则不会发布。
   release:
     name: Publish Release
@@ -247,16 +271,39 @@ jobs:
           path: artifacts
       - name: Bundle platform artifacts
         run: |
-          mkdir -p release
+          set -euo pipefail
           version="${GITHUB_REF_NAME}"
-          for p in windows web android linux macos ios; do
-            tar -czf "release/NSH-NAS-${version}-${p}.tar.gz" -C "artifacts/${p}" .
-          done
-          # Windows / Linux 已自带 zip / tar.gz，也一并放入 Release 便于直接下载安装
-          find artifacts/windows -maxdepth 3 -name '*.zip' -exec cp {} release/ \;
-          find artifacts/linux -maxdepth 3 -name '*.tar.gz' -exec cp {} release/ \;
-          find artifacts/android -maxdepth 3 -name '*.apk' -exec cp {} release/ \;
-          ls -lh release
+          out="$PWD/release"
+          mkdir -p "$out"
+          # 取首个匹配文件并统一命名为带版本号的安装包，缺件即报错以免发布残缺版本
+          pick() {
+            local src
+            src=$(find "$1" -maxdepth 3 -type f -name "$2" -print -quit)
+            if [ -z "$src" ]; then echo "MISSING: $1 / $2" >&2; return 1; fi
+            cp "$src" "$out/$3"
+          }
+          # Windows：免管理员 setup.exe（主推）+ 免安装 zip
+          pick artifacts/windows "*-setup.exe" "NSH-NAS-${version}-windows-setup.exe"
+          pick artifacts/windows "*.zip"       "NSH-NAS-${version}-windows.zip"
+          # Linux：deb / rpm / AppImage + 免安装 tar.gz
+          pick artifacts/linux "*.deb"      "NSH-NAS-${version}-linux-x86_64.deb"
+          pick artifacts/linux "*.rpm"      "NSH-NAS-${version}-linux-x86_64.rpm"
+          pick artifacts/linux "*.AppImage" "NSH-NAS-${version}-linux-x86_64.AppImage"
+          pick artifacts/linux "*.tar.gz"   "NSH-NAS-${version}-linux-x86_64.tar.gz"
+          # Android：可直接安装的 APK
+          pick artifacts/android "*.apk" "NSH-NAS-${version}-android.apk"
+          # macOS / iOS：.app 打 zip（保留符号链接），动态定位 .app 名称
+          pack_app() {
+            local app
+            app=$(find "$1" -maxdepth 2 -type d -name '*.app' -print -quit)
+            if [ -z "$app" ]; then echo "MISSING: $1 / *.app" >&2; return 1; fi
+            (cd "$(dirname "$app")" && zip -qry "$out/$2" "$(basename "$app")")
+          }
+          pack_app artifacts/macos "NSH-NAS-${version}-macos.zip"
+          pack_app artifacts/ios   "NSH-NAS-${version}-ios.zip"
+          # Web：静态站点目录打 zip
+          (cd artifacts/web && zip -qry "$out/NSH-NAS-${version}-web.zip" .)
+          ls -lh "$out"
       - uses: softprops/action-gh-release@v2
         with:
           files: release/*

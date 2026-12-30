@@ -116,10 +116,17 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 
 ## 打包产物
 
-`nsh package --target windows` 生成 `.nsh/out/NSH NAS/NSH NAS.exe` 及 `.nsh/out/NSH NAS.zip`。
-生成安装包（setup.exe）需要安装 Inno Setup 6，然后重新打包或直接对 `.nsh/out/NSH NAS.iss` 运行 `ISCC.exe`。
+`nsh package --target windows` 生成 `.nsh/out/NSH NAS/NSH NAS.exe`、`.nsh/out/NSH NAS.zip`
+及安装脚本 `.nsh/out/NSH NAS.iss`；安装 Inno Setup 6 后会自动编译出免管理员的
+`NSH NAS-setup.exe`（开始菜单快捷方式、可在「已安装的应用」中卸载、原地升级）。
 
-其他平台：Linux 生成目录与 `.tar.gz`（需 GTK 4 / Pango / WebKitGTK 6.0 运行库）；macOS 生成 `.app`（CI 用 `--sign -` ad hoc 签名，正式分发需 Developer ID 签名与公证）；iOS 生成 `.app`（安装真机需本地 `--sign` 与 `--profile`）；Android 生成 `.apk`；Web 生成静态站点目录。
+Linux 通过 `--format deb` / `rpm` / `appimage` 分别额外生成 `.deb`、`.rpm`、`.AppImage`（AppImage 需 `appimagetool`）；运行需 GTK 4 / Pango / WebKitGTK 6.0。
+macOS 生成 `.app`（CI 用 `--sign -` ad hoc 签名，正式分发需 Developer ID 签名与公证）；
+iOS 生成 `.app`（安装真机需本地 `--sign` 与 `--profile`）；Android 生成 `.apk`；Web 生成静态站点目录。
+
+CI 在各平台打包后上传 artifact；推送 `v*` tag 时 `release` job 会精选各平台的原生安装包
+（Windows `setup.exe` / zip，Linux `deb` / `rpm` / `AppImage` / tar.gz，Android `apk`，macOS / iOS / Web 的 zip），
+统一按 `NSH-NAS-<tag>-<platform>` 命名发布到 GitHub Release。
 
 ## 许可证
 
