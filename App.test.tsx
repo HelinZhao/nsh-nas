@@ -41,8 +41,25 @@ test("navigates to each section", async () => {
 });
 
 test("asks for elevation when enabling SMB without admin rights", async () => {
-  const app = await open("./App.tsx", { locale: "zh-CN" });
-  // headless 环境非管理员，点击 SMB 开关应弹出提权确认框。
+  // CI（windows-latest）以管理员身份运行，smb::is_admin() 为 true 时不会弹提权框；
+  // 将 smbStatus 打桩为非管理员，确保稳定覆盖「请求提权」分支，不受运行环境权限影响。
+  const app = await open("./App.tsx", {
+    locale: "zh-CN",
+    modules: {
+      "nas-native": {
+        "Nas.smbStatus": {
+          admin: false,
+          serviceRunning: true,
+          shares: [],
+          userspace: false,
+          tempAccountEnabled: false,
+          tempAccountActive: false,
+          tempAccountUsername: "",
+          tempAccountPassword: "",
+        },
+      },
+    },
+  });
   app.onDialog(() => "取消");
   await app.press("label:SMB 文件共享");
   await app.waitUntil(() => app.dialogs().length > 0);
