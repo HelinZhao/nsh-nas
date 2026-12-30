@@ -195,7 +195,7 @@ jobs:
           chmod +x /usr/local/bin/appimagetool
       # --format 一次只能传一个；Rust 编译由 target 缓存复用，后两条很快。
       # deb / rpm 无需额外工具；appimage 需要 appimagetool，无 FUSE 时设 APPIMAGE_EXTRACT_AND_RUN=1。
-      - name: nsh package (linux: deb / rpm / AppImage)
+      - name: "nsh package (linux: deb / rpm / AppImage)"
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
