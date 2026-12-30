@@ -31,6 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ext/nas-native
+          shared-key: windows-x86_64
       - name: Ensure LLVM clang on PATH (ring needs a C compiler)
         shell: pwsh
         run: |
@@ -57,6 +58,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ext/nas-native
+          shared-key: windows-x86_64
       - name: Ensure LLVM clang on PATH (ring needs a C compiler)
         shell: pwsh
         run: |
