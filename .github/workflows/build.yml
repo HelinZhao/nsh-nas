@@ -152,3 +152,78 @@ jobs:
           name: android
           path: .nsh/out-android/
           if-no-files-found: error
+
+  # Linux 桌面包（GTK 4）：编译 nas-native（ring 需 clang + llvm-ar），libzt/SMB 走 stub。
+  # 按文档需 GTK 4.14+ 与 WebKitGTK 6.0 的开发包；ubuntu-latest 为 24.04，满足版本要求。
+  linux:
+    name: Package Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK 4 / WebKitGTK 6.0 dev & clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev clang libclang-dev llvm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/nas-native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+          components: linux-linker
+      - name: nsh package (linux)
+        run: nsh package --target linux -o .nsh/out-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: .nsh/out-linux/
+          if-no-files-found: error
+
+  # macOS App：ad hoc 签名（--sign -），无需 Developer ID 也能产出 .app 与更新归档；
+  # macos-latest 自带 Xcode/clang（含 llvm-ar）与 Apple silicon Rust 目标。
+  macos:
+    name: Package macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/nas-native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+          components: macos-linker
+      - name: nsh package (macos)
+        run: nsh package --target macos --sign - -o .nsh/out-macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: .nsh/out-macos/
+          if-no-files-found: error
+
+  # iOS App：无签名证书时产出未签名 .app（验证打包链路，安装到真机需本地 --sign + --profile）。
+  # 需 aarch64-apple-ios Rust 目标与 Xcode（macos-latest 自带）。
+  ios:
+    name: Package iOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/nas-native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+          components: ios
+      - name: nsh package (ios)
+        run: nsh package --target ios -o .nsh/out-ios
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: .nsh/out-ios/
+          if-no-files-found: error

@@ -31,36 +31,45 @@ nsh build                    # 打包 TSX，检查警告
 nsh test                     # Rust 单元测试 + App.test.tsx 无界面测试
 nsh run                      # 运行（Rust 改动会重启；TSX 热更新）
 nsh package --target windows # 打包 Windows 应用
+nsh package --target linux   # 打包 Linux 应用（需 GTK 4.14+ / WebKitGTK 6.0 开发包）
+nsh package --target macos   # 打包 macOS 应用（--sign - 可 ad hoc 签名）
+nsh package --target ios     # 打包 iOS 应用（安装真机需 --sign + --profile）
+nsh package --target android # 打包 Android APK
 nsh package --target web -o .nsh/web-out # 打包 Web 静态站点到 .nsh/web-out（在安全页点“导入 Web 界面”导入 .nsh/web-out/NSH NAS）
 ```
 
-### Android 构建环境（本机 D 盘工具链）
+各平台均由 `.github/workflows/build.yml` 自动打包并上传产物。除 Windows 与 Android 外，Linux / macOS / iOS 尚未编译 libzt 与系统 SMB 原生库，ZeroTier 虚拟网与 SMB 在这些平台走空实现（FTP / FTPS / WebDAV / mDNS / 远程管理仍可用）。
 
-Android SDK/NDK/JDK 位于 D 盘，用户环境变量已配置：
+### Android 构建环境
 
-- `ANDROID_HOME` / `ANDROID_SDK_ROOT` = `D:\Android\Sdk`
-- `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` = `D:\Android\Sdk\ndk\27.2.12479018`
-- `JAVA_HOME` = `D:\Android\jdk-17`（Microsoft OpenJDK 17）
-- `GRADLE_USER_HOME` = `D:\Android\gradle`、`ANDROID_USER_HOME` = `D:\Android\.android`
-- `LIBCLANG_PATH` = `D:\Android\libclang\bin`（`quickjs-jit-sys` 的 bindgen 需要）
-- `TEMP` / `TMP` = `D:\Android\tmp`
-- NSH CLI 安装在 `D:\tools\nsh`（`android` 运行时组件已安装，`nsh` 在用户 PATH 中）
+需要 Android SDK、NDK、JDK 17 与 NSH CLI 的 `android` 运行时组件，并配置
+`ANDROID_HOME`、`ANDROID_NDK_HOME`、`JAVA_HOME` 等环境变量。NDK 推荐
+**r27c（27.2.12479018）**，与仓库内预编译的 `libzt.a` 工具链一致；CI 的
+`android` job 即使用此版本。所需的 Rust 目标为
+`aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
 
-Android Rust 目标：`aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android`。
-构建命令：`nsh package --target android -o .nsh\out-android .`，当前默认产出包含 `arm64-v8a` 与 `armeabi-v7a`。
-Android 的 libzt C API 静态库位于 `ext/nas-native/native/android-{arm64-v8a,armeabi-v7a,x86_64}/libzt.a`；
+```sh
+nsh package --target android -o .nsh/out-android .
+```
+
+默认产出 `arm64-v8a` 与 `armeabi-v7a` 双 ABI APK。Android 的 libzt C API 静态库位于
+`ext/nas-native/native/android-{arm64-v8a,armeabi-v7a,x86_64}/libzt.a`；
 `build.rs` 会按 Rust 目标架构链接并启用真实的 ZeroTier 传输实现（源码与构建说明见
-`ext/nas-native/native/README.md`）。当前已验证 arm64-v8a 与 armeabi-v7a 双 ABI APK 的 libzt 编译与链接；
-Android mDNS 启停时会通过 JNI 获取 `WifiManager.MulticastLock`，`nsh.json` 已声明
-`ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE`。Android 的“添加分享目录”使用应用内目录浏览器：
-需要在系统设置中为本应用开启 `MANAGE_EXTERNAL_STORAGE`（所有文件访问），授权后直接共享原目录，
-不经过 NSH 的复制式 SAF 选择器。目录浏览器会在“存储位置”中列出内部存储和已挂载的 SD 卡等外置卷
-（`/storage/*`），可跨卷直接选择目录。Android 用户态 SMB 服务在 `smb-server` 依赖下运行于独立 tokio 线程；
-关闭/重启时释放监听端口，保存新凭据后 FTP、WebDAV、SMB 与远程管理会统一自动重启。Android 后台前台服务仍未接入。
-实例名称默认取设备名：Windows 使用 `COMPUTERNAME`，Android 使用系统设备名称（如 `TB321FU`）；
-旧版默认值 `NSH-NAS` 会自动迁移。Android 版暂不支持开机自启动和托盘后台模式，设置页会显示准确说明。
+`ext/nas-native/native/README.md`）。
 
-首次拉取 Rust 依赖或打包需要网络。本机通过 `127.0.0.1:8080` 代理访问 GitHub 与 crates.io；构建时若代理不稳定可加 `CARGO_NET_OFFLINE=true` 使用本地缓存。
+### Android 平台特性
+
+- mDNS 启停时会通过 JNI 获取 `WifiManager.MulticastLock`，`nsh.json` 已声明
+  `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE`。
+- “添加分享目录”使用应用内目录浏览器：需在系统设置中为本应用开启 `MANAGE_EXTERNAL_STORAGE`
+  （所有文件访问），授权后直接共享原目录，不经过 NSH 的复制式 SAF 选择器。目录浏览器会在
+  “存储位置”中列出内部存储与已挂载的 SD 卡等外置卷（`/storage/*`），可跨卷直接选择目录。
+- 用户态 SMB 服务在 `smb-server` 依赖下运行于独立 tokio 线程；关闭/重启时释放监听端口，
+  保存新凭据后 FTP、WebDAV、SMB 与远程管理会统一自动重启。后台前台服务仍未接入。
+- 实例名称默认取系统设备名（Windows 使用 `COMPUTERNAME`），旧版默认值 `NSH-NAS` 会自动迁移。
+  Android 版暂不支持开机自启动和托盘后台模式，设置页会显示准确说明。
+
+首次拉取 Rust 依赖或打包需要联网；网络受限时可加 `CARGO_NET_OFFLINE=true` 使用本地缓存离线构建。
 
 ## 结构
 
@@ -94,7 +103,7 @@ ext/nas-native/          Rust nshm 模块（nas-native）
 
 ### libzt 原生库（Windows x64）
 
-`zt.lib` 由 `zerotier/libzt` 源码（含 ZeroTierOne 子模块）用 VS 2026 的 CMake + Ninja 编译（`-DBUILD_HOST=1 -DZTS_DISABLE_CENTRAL_API=1`，Release x64），`INCLUDE` 需补 `ext/ZeroTierOne/ext`（nlohmann/json.hpp）。源码构建目录在 `D:\codes\libzt`（项目外）。重新编译命令见工作日志。
+`zt.lib` 由 `zerotier/libzt` 源码（含 ZeroTierOne 子模块）用 CMake + Ninja 编译（`-DBUILD_HOST=1 -DZTS_DISABLE_CENTRAL_API=1`，Release x64），`INCLUDE` 需补 `ext/ZeroTierOne/ext`（nlohmann/json.hpp）。源码构建目录放在项目外即可。
 
 ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 
@@ -109,6 +118,8 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 
 `nsh package --target windows` 生成 `.nsh/out/NSH NAS/NSH NAS.exe` 及 `.nsh/out/NSH NAS.zip`。
 生成安装包（setup.exe）需要安装 Inno Setup 6，然后重新打包或直接对 `.nsh/out/NSH NAS.iss` 运行 `ISCC.exe`。
+
+其他平台：Linux 生成目录与 `.tar.gz`（需 GTK 4 / Pango / WebKitGTK 6.0 运行库）；macOS 生成 `.app`（CI 用 `--sign -` ad hoc 签名，正式分发需 Developer ID 签名与公证）；iOS 生成 `.app`（安装真机需本地 `--sign` 与 `--profile`）；Android 生成 `.apk`；Web 生成静态站点目录。
 
 ## 许可证
 
