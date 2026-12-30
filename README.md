@@ -109,3 +109,7 @@ ZeroTier 节点身份与配置存储在 `%APPDATA%\NSH-NAS\zt-storage`。
 
 `nsh package --target windows` 生成 `.nsh/out/NSH NAS/NSH NAS.exe` 及 `.nsh/out/NSH NAS.zip`。
 生成安装包（setup.exe）需要安装 Inno Setup 6，然后重新打包或直接对 `.nsh/out/NSH NAS.iss` 运行 `ISCC.exe`。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)，详见 `LICENSE` 文件。
